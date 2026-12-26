@@ -22,6 +22,8 @@ type fakeExec struct {
 	outputs map[string]string
 	errs    map[string]error
 	runs    []string
+	runDirs map[string]string
+	stdins  map[string]string
 	// dynamicOutput overrides static outputs when set.
 	dynamicOutput func(k string) (string, error, bool)
 }
@@ -56,9 +58,21 @@ func (f *fakeExec) Output(_ context.Context, name string, args ...string) (strin
 	return "", fmt.Errorf("unexpected Output call: %s", k)
 }
 
-func (f *fakeExec) Run(_ context.Context, _ executil.RunOptions, name string, args ...string) error {
+func (f *fakeExec) Run(_ context.Context, opts executil.RunOptions, name string, args ...string) error {
 	k := keyOf(name, args...)
 	f.runs = append(f.runs, k)
+	if f.runDirs == nil {
+		f.runDirs = map[string]string{}
+	}
+	f.runDirs[k] = opts.Dir
+	if opts.Stdin != nil {
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(opts.Stdin)
+		if f.stdins == nil {
+			f.stdins = map[string]string{}
+		}
+		f.stdins[k] = buf.String()
+	}
 	if err, ok := f.errs[k]; ok {
 		return err
 	}
@@ -154,6 +168,60 @@ func TestAddCommandOrderingAndSHA256(t *testing.T) {
 	if !(idxConfig < idxCopyPath && idxCopyPath < idxCopyRunsvc && idxCopyRunsvc < idxBootstrap && idxBootstrap < idxPoll && idxPoll < idxVar) {
 		t.Fatalf("wrong step order: config=%d path=%d runsvc=%d bootstrap=%d poll=%d var=%d",
 			idxConfig, idxCopyPath, idxCopyRunsvc, idxBootstrap, idxPoll, idxVar)
+	}
+	// Verify every sudo invocation runs from Dir="/" and sudo -v is the first sudo command.
+	firstSudo := ""
+	for _, cmd := range fx.runs {
+		if strings.HasPrefix(cmd, "sudo ") {
+			if firstSudo == "" {
+				firstSudo = cmd
+			}
+			if got := fx.runDirs[cmd]; got != "/" {
+				t.Errorf("sudo command %q ran with Dir=%q, want \"/\"", cmd, got)
+			}
+		}
+	}
+	if firstSudo != "sudo -v" {
+		t.Errorf("expected first sudo command to be \"sudo -v\", got %q", firstSudo)
+	}
+	if !strings.Contains(out.String(), "sudo is required to install and start the headless LaunchDaemon runner") {
+		t.Errorf("expected upfront sudo explanation in output:\n%s", out.String())
+	}
+}
+
+func TestAddCustomCIUserUsesDynamicHomeForSourceRunnerAndFallbackPath(t *testing.T) {
+	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"gh api repos/meseer/fistful-api":                  `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id runnerbot":                                     "uid=505(runnerbot)",
+			"dscl . -read /Users/runnerbot NFSHomeDirectory":   "NFSHomeDirectory: /Users/runnerbot\n",
+			"gh api repos/actions/runner/releases/latest":      releaseJSON,
+			"gh api repos/meseer/fistful-api/actions/runners":  `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
+		},
+		errs: map[string]error{
+			"sudo -u runnerbot test -f /Users/runnerbot/actions-runner/.path": fmt.Errorf("missing"),
+			"sudo -u runnerbot test -f /Users/runnerbot/actions-runner/.env":  fmt.Errorf("missing"),
+			"launchctl print system/gaffer.runner.fistful-api":                fmt.Errorf("not loaded"),
+		},
+	}
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: t.TempDir(), Arch: "arm64"}
+	if err := mgr.Add(context.Background(), AddOptions{
+		Repo:          "meseer/fistful-api",
+		CIUser:        "runnerbot",
+		Out:           &bytes.Buffer{},
+		OnlineTimeout: time.Second,
+		PollInterval:  10 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Add with custom ci-user failed: %v", err)
+	}
+	teeKey := "sudo -u runnerbot tee /Users/runnerbot/runners/fistful-api/.path"
+	gotPath, ok := fx.stdins[teeKey]
+	if !ok {
+		t.Fatalf("expected fallback .path write (%s); runs:\n%s", teeKey, strings.Join(fx.runs, "\n"))
+	}
+	if !strings.Contains(gotPath, "/Users/runnerbot/.local/bin") || strings.Contains(gotPath, "/Users/ci/") {
+		t.Errorf("fallback .path should use custom user's home, got %q", gotPath)
 	}
 }
 

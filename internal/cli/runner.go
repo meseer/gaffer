@@ -24,7 +24,7 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		fs.SetOutput(a.Err)
 		ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS user running the daemon")
 		name := fs.String("name", "", "Runner name (default: <repo>-ci)")
-		source := fs.String("source-runner", macos.DefaultSourceRunner, "Existing runner dir to copy .path/.env from")
+		source := fs.String("source-runner", "", "Existing runner dir to copy .path/.env from (default: <ci-home>/actions-runner)")
 		allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
 		noSetVar := fs.Bool("no-set-review-runner", false, "Do not set the REVIEW_RUNNER repository variable")
 		dryRun := fs.Bool("dry-run", false, "Show planned actions and plist without modifying the system")
