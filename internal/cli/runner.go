@@ -104,6 +104,9 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 			Out:    a.Out,
 		})
 
+	case "status":
+		return a.runRunnerStatus(ctx, args[1:])
+
 	case "prune":
 		fs := flag.NewFlagSet("runner prune", flag.ContinueOnError)
 		fs.SetOutput(a.Err)
@@ -139,6 +142,7 @@ func (a *App) printRunnerUsage() {
 Usage:
   gaffer runner add [flags] [owner/repo]      Register and bootstrap a LaunchDaemon runner
   gaffer runner list                          List gaffer-managed runners and GitHub status
+  gaffer runner status [flags] [owner/repo]   Show live runner health (--json, --short, --watch)
   gaffer runner remove [flags] [owner/repo]   Unregister and delete a runner
   gaffer runner prune [flags]                 Prune old _diag logs
 `)

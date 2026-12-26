@@ -1,0 +1,6 @@
+{
+  "name": "gaffer-runner",
+  "version": "0.1.0",
+  "description": "Zero-token live status band for self-hosted GitHub Actions runners monitored by gaffer",
+  "types": "./types/index.d.ts"
+}

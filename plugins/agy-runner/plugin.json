@@ -1,0 +1,5 @@
+{
+  "name": "gaffer-runner",
+  "description": "Zero-token self-hosted CI runner status banner and offline/low-disk alerts powered by gaffer",
+  "repository": "https://github.com/meseer/gaffer"
+}
