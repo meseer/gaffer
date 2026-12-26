@@ -37,12 +37,15 @@ Flags: `--dir`, `--ref v0` (or `v0.1.0-rc1`), `--with-config`, `--skip-runner`, 
 
 ### `gaffer enable [flags] <module>[,<module>...]`
 
-Writes thin caller workflow files (`review`, `steward`, `dependabot`) without overwriting customized files unless `--force` is passed (`AGENTS.md`, `CLAUDE.md`, `.github/gaffer.yml`, and `.github/dependabot.yml` are never overwritten):
+Scaffolds thin caller workflow files (`review`, `steward`, `dependabot`) without overwriting customized files unless `--force` is passed (`AGENTS.md`, `CLAUDE.md`, `.github/gaffer.yml`, and `.github/dependabot.yml` are never overwritten).
+
+When run inside a git repository with a GitHub `origin` remote and authenticated `gh`, `gaffer enable` works inside a temporary git worktree off `origin/<default-branch>`, commits the generated files on `gaffer/enable-<modules>`, opens a Pull Request automatically, and leaves your working tree completely clean (pass `--local` to write files directly into `--dir` instead). For `dependabot`, it also creates any missing labels referenced by `.github/dependabot.yml` (such as `dependencies`) on GitHub automatically:
 
 ```bash
 gaffer enable review
 gaffer enable review,steward,dependabot
-gaffer enable dependabot              # auto-generates .github/dependabot.yml + dependabot-merge.yml (detects CI workflows)
+gaffer enable dependabot              # opens PR with .github/dependabot.yml + dependabot-merge.yml and ensures GitHub labels exist
+gaffer enable --local dependabot      # write files locally into --dir without opening a PR
 gaffer enable --merge-only dependabot # only write dependabot-merge.yml without generating .github/dependabot.yml
 gaffer enable --ref v0.1.0-rc1 --with-config review
 ```

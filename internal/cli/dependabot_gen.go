@@ -58,8 +58,9 @@ func DetectWorkflowNames(dir string) []string {
 			continue
 		}
 		text := string(raw)
-		// Skip reusable-only workflows (workflow_call without pull_request/push).
-		if strings.Contains(text, "workflow_call:") && !strings.Contains(text, "pull_request") && !strings.Contains(text, "push:") {
+		// Only include workflows whose `on:` trigger runs on PRs or pushes (skip workflow_call-only,
+		// workflow_dispatch-only, and schedule-only workflows).
+		if !workflowHasPRTrigger(text) {
 			continue
 		}
 		for _, line := range strings.Split(text, "\n") {
@@ -297,4 +298,143 @@ func FormatYAMLStringList(items []string) string {
 		}
 	}
 	return "[" + strings.Join(quoted, ", ") + "]"
+}
+
+func workflowHasPRTrigger(text string) bool {
+	isPREvent := func(ev string) bool {
+		switch strings.ToLower(strings.TrimSpace(unquoteYAML(ev))) {
+		case "pull_request", "pull_request_target", "push":
+			return true
+		}
+		return false
+	}
+	inOn := false
+	childIndent := -1
+	for _, raw := range strings.Split(text, "\n") {
+		cleaned := stripYAMLComment(raw)
+		trimmed := strings.TrimSpace(cleaned)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(cleaned) - len(strings.TrimLeft(cleaned, " "))
+		if indent == 0 {
+			// F3: accept same-column list items (`- push`) directly under `on:`.
+			if inOn && (strings.HasPrefix(trimmed, "- ") || trimmed == "-") {
+				if childIndent < 0 {
+					childIndent = 0
+				}
+				if childIndent == 0 && len(trimmed) > 2 && isPREvent(trimmed[2:]) {
+					return true
+				}
+				continue
+			}
+			if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+				key := strings.ToLower(unquoteYAML(trimmed[:colon]))
+				if key == "on" {
+					rest := strings.TrimSpace(trimmed[colon+1:])
+					if rest == "" {
+						inOn = true
+						childIndent = -1
+						continue
+					}
+					if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+						for _, part := range strings.Split(rest[1:len(rest)-1], ",") {
+							if isPREvent(part) {
+								return true
+							}
+						}
+						return false
+					}
+					return isPREvent(rest)
+				}
+			}
+			if inOn {
+				// Reached the next top-level key (e.g. permissions:, jobs:).
+				return false
+			}
+			continue
+		}
+		if !inOn {
+			continue
+		}
+		if childIndent < 0 {
+			childIndent = indent
+		}
+		if indent != childIndent {
+			continue
+		}
+		if strings.HasPrefix(trimmed, "- ") {
+			if isPREvent(trimmed[2:]) {
+				return true
+			}
+			continue
+		}
+		if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+			if isPREvent(trimmed[:colon]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ExtractDependabotLabels parses all `labels:` entries (inline or block list) from .github/dependabot.yml.
+func ExtractDependabotLabels(text string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		val := unquoteYAML(raw)
+		if val == "" {
+			return
+		}
+		key := strings.ToLower(val)
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, val)
+		}
+	}
+	inLabels := false
+	labelsIndent := 0
+	for _, raw := range strings.Split(text, "\n") {
+		cleaned := stripYAMLComment(raw)
+		trimmed := strings.TrimSpace(cleaned)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(cleaned) - len(strings.TrimLeft(cleaned, " "))
+		if inLabels {
+			// F3: YAML allows sequence items at the same indentation as `labels:` (`indent >= labelsIndent`).
+			if indent >= labelsIndent && strings.HasPrefix(trimmed, "- ") {
+				add(strings.TrimSpace(trimmed[2:]))
+				continue
+			}
+			inLabels = false
+		}
+		if strings.HasPrefix(trimmed, "labels:") {
+			rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "labels:"))
+			if rest == "" {
+				inLabels = true
+				labelsIndent = indent
+			} else if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+				inner := strings.TrimSpace(rest[1 : len(rest)-1])
+				if inner != "" {
+					for _, part := range strings.Split(inner, ",") {
+						add(part)
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// readLocalDependabotLabels reads labels referenced in .github/dependabot.yml or .yaml under dir.
+func readLocalDependabotLabels(dir string) []string {
+	for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
+		if raw, err := os.ReadFile(filepath.Join(dir, ".github", name)); err == nil {
+			return ExtractDependabotLabels(string(raw))
+		}
+	}
+	return nil
 }
