@@ -64,6 +64,14 @@ class WorkflowContracts(unittest.TestCase):
         text = read(".github/workflows/review.yml")
         self.assertGreaterEqual(text.count("needs.context.outputs.same_repo == 'true'"), 3)
 
+    def test_runner_docs_use_runsvc_and_launchdaemon_env(self):
+        """F3: Headless macOS runner docs must use runsvc.sh, copy .path after config.sh, and set HOME/ACTIONS_RUNNER_SVC."""
+        text = read("docs/adopting.md")
+        self.assertIn("runsvc.sh", text)
+        self.assertIn("<key>HOME</key><string>/Users/ci</string>", text)
+        self.assertIn("<key>ACTIONS_RUNNER_SVC</key><string>1</string>", text)
+        self.assertLess(text.index("./config.sh"), text.index("cp /Users/ci/actions-runner/.path"))
+
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):

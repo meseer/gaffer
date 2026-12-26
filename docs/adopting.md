@@ -71,19 +71,20 @@ Under a personal GitHub account, self-hosted runners are registered per reposito
    TOKEN=$(gh api --method POST repos/meseer/<repo>/actions/runners/registration-token --jq .token)
    ```
 
-2. Unpack `actions-runner` into `/Users/ci/runners/<repo>`, copy `.path` and `.env` from the existing runner (so Homebrew's `python3`, `agy`, and `codex` are on `PATH`), and register as `ci`:
+2. Unpack `actions-runner` into `/Users/ci/runners/<repo>`, register as `ci`, **then** copy `.path` (and `.env` if present) from the existing runner and copy `bin/runsvc.sh` into place. Copying `.path` **after** `config.sh` is required because `config.sh` sources `env.sh` and overwrites `.path` with the invoking shell's `PATH`; `runsvc.sh` (not `run.sh`) is what loads `.path` so `/opt/homebrew/bin` (`gh`, Homebrew `python3`, `codex`) is available under `launchd`:
 
    ```bash
    sudo -u ci mkdir -p /Users/ci/runners/<repo>
    # Extract the actions-runner-osx-arm64 tarball into /Users/ci/runners/<repo>
-   sudo -u ci cp /Users/ci/actions-runner/.path /Users/ci/runners/<repo>/.path
-   [ -f /Users/ci/actions-runner/.env ] && sudo -u ci cp /Users/ci/actions-runner/.env /Users/ci/runners/<repo>/.env
    sudo -u ci bash -c "cd /Users/ci/runners/<repo> && ./config.sh \
      --url https://github.com/meseer/<repo> --token '$TOKEN' \
      --name <repo>-ci --labels self-hosted,macOS,ARM64,<repo>-ci --unattended"
+   sudo -u ci cp /Users/ci/actions-runner/.path /Users/ci/runners/<repo>/.path
+   [ -f /Users/ci/actions-runner/.env ] && sudo -u ci cp /Users/ci/actions-runner/.env /Users/ci/runners/<repo>/.env
+   sudo -u ci cp /Users/ci/runners/<repo>/bin/runsvc.sh /Users/ci/runners/<repo>/runsvc.sh
    ```
 
-3. Install a LaunchDaemon (copying the existing runner plist or using the template below) at `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` owned by `root:wheel` (`chmod 644`):
+3. Install a LaunchDaemon at `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` owned by `root:wheel` (`chmod 644`), running `runsvc.sh` with `HOME` and `ACTIONS_RUNNER_SVC` set explicitly (so `agy` finds its login under `/Users/ci` and the runner operates in service mode):
 
    ```xml
    <?xml version="1.0" encoding="UTF-8"?>
@@ -94,7 +95,12 @@ Under a personal GitHub account, self-hosted runners are registered per reposito
      <key>UserName</key><string>ci</string>
      <key>WorkingDirectory</key><string>/Users/ci/runners/<repo></string>
      <key>ProgramArguments</key>
-     <array><string>/Users/ci/runners/<repo>/run.sh</string></array>
+     <array><string>/Users/ci/runners/<repo>/runsvc.sh</string></array>
+     <key>EnvironmentVariables</key>
+     <dict>
+       <key>HOME</key><string>/Users/ci</string>
+       <key>ACTIONS_RUNNER_SVC</key><string>1</string>
+     </dict>
      <key>RunAtLoad</key><true/>
      <key>KeepAlive</key><true/>
      <key>StandardOutPath</key><string>/Users/ci/runners/<repo>/stdout.log</string>
@@ -128,4 +134,6 @@ All customization is optional and read from `main`:
 
 ## Private vs public caller repositories
 
-While `meseer/gaffer` is private (with `access_level: "user"`), every **private** repository under `meseer` can call it with zero PATs. **Public** repositories (such as `monarch-uploader`) can call it once `meseer/gaffer` is public. Self-hosted local reviewer jobs automatically skip fork PRs (`same_repo == true` guard).
+While `meseer/gaffer` is private (with `access_level: "user"`), every **private** repository under `meseer` can call it with zero PATs. **Public** repositories (such as `monarch-uploader`) can call it once `meseer/gaffer` is public.
+
+> **Important for public repositories:** Do **not** register a self-hosted runner on a public repository unless GitHub Actions is configured to **Require approval for all outside collaborators** (Settings → Actions → General → Fork pull request workflows). Although `gaffer`'s local reviewer jobs check `same_repo == true`, a fork PR can still edit the calling workflow file itself, and setting `REVIEW_RUNNER` to a self-hosted runner would also route `Prepare`, `Verdict`, and Claude jobs there. Private repositories are unaffected.
