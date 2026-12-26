@@ -129,10 +129,28 @@ class PostSh(unittest.TestCase):
         self.assertIn("state=error", calls[1]["args"])
 
     def test_missing_result_not_logged_in_gives_login_hint(self):
-        res, calls = self._run(None, {"WHY": "antigravity=skipped, claude=not logged in, codex=skipped"})
+        res, calls = self._run(None, {"WHY": "antigravity=not enabled, claude=not logged in, codex=not enabled"})
         self.assertEqual(res.returncode, 1)
         self.assertIn("sudo -u ci claude login", calls[0]["body"])
         self.assertIn("gaffer auth claude meseer/fistful-api", calls[0]["body"])
+
+    def test_missing_result_dependabot_no_token_explains_dependabot_secrets(self):
+        res, calls = self._run(
+            None,
+            {"WHY": "antigravity=not enabled, claude=no token (Dependabot PR has no Actions secrets), codex=not enabled"},
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("--app dependabot", calls[0]["body"])
+        self.assertIn("issue_comment", calls[0]["body"])
+        self.assertIn("antigravity=not enabled", calls[0]["body"])
+
+    def test_missing_result_fork_no_token_explains_fork_limits(self):
+        res, calls = self._run(
+            None,
+            {"WHY": "antigravity=fork PR (self-hosted skipped), claude=no token (fork PR has no Actions secrets), codex=not enabled"},
+        )
+        self.assertEqual(res.returncode, 1)
+        self.assertIn("withholds Actions secrets from fork", calls[0]["body"])
 
     def test_stale_head_does_not_post(self):
         res, calls = self._run(

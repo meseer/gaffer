@@ -271,13 +271,15 @@ jobs:
       model: ${{ steps.claude.outputs.model }}
       usage: ${{ steps.claude.outputs.usage }}
       limited_until: ${{ steps.claude.outputs.limited_until }}
-      reason: ${{ steps.avail.outputs.mode == 'skip' && 'no token' || steps.claude.outputs.reason }}
+      reason: ${{ steps.avail.outputs.reason || steps.claude.outputs.reason }}
     steps:
       - name: Check Claude availability
         id: avail
         env:
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           SAME_REPO: ${{ needs.context.outputs.same_repo }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
         run: |
           export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
           if [ "$HAS_TOKEN" = "true" ]; then
@@ -286,6 +288,13 @@ jobs:
             echo "mode=local" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
+              echo "reason=no token (Dependabot PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
+            elif [ "$SAME_REPO" != "true" ]; then
+              echo "reason=no token (fork PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
+            else
+              echo "reason=no token" >> "$GITHUB_OUTPUT"
+            fi
             echo "::notice::Neither CLAUDE_CODE_OAUTH_TOKEN nor a local claude CLI is available; skipping Claude review."
           fi
 
@@ -463,13 +472,15 @@ jobs:
       model: ${{ steps.claude.outputs.model }}
       usage: ${{ steps.claude.outputs.usage }}
       limited_until: ${{ steps.claude.outputs.limited_until }}
-      reason: ${{ steps.avail.outputs.mode == 'skip' && 'no token' || steps.claude.outputs.reason }}
+      reason: ${{ steps.avail.outputs.reason || steps.claude.outputs.reason }}
     steps:
       - name: Check Claude availability
         id: avail
         env:
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
           SAME_REPO: ${{ needs.context.outputs.same_repo }}
+          EVENT_NAME: ${{ github.event_name }}
+          ACTOR: ${{ github.actor }}
         run: |
           export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
           if [ "$HAS_TOKEN" = "true" ]; then
@@ -478,6 +489,13 @@ jobs:
             echo "mode=local" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
+            if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
+              echo "reason=no token (Dependabot PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
+            elif [ "$SAME_REPO" != "true" ]; then
+              echo "reason=no token (fork PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
+            else
+              echo "reason=no token" >> "$GITHUB_OUTPUT"
+            fi
             echo "::notice::Neither CLAUDE_CODE_OAUTH_TOKEN nor a local claude CLI is available; skipping Claude fallback."
           fi
 
@@ -571,9 +589,9 @@ jobs:
                 needs.fallback_local.outputs.result != '' && needs.fallback_local.outputs.usage ||
                 needs.fallback_claude.outputs.usage }}
           why: >-
-            antigravity=${{ needs.antigravity.outputs.reason || (needs.fallback_local.outputs.provider == 'antigravity' && needs.fallback_local.outputs.reason) || needs.antigravity.result }},
-            claude=${{ needs.claude.outputs.reason || needs.fallback_claude.outputs.reason || needs.claude.result }},
-            codex=${{ needs.codex.outputs.reason || (needs.fallback_local.outputs.provider == 'codex' && needs.fallback_local.outputs.reason) || needs.codex.result }}
+            antigravity=${{ needs.antigravity.outputs.reason || (needs.fallback_local.outputs.provider == 'antigravity' && (needs.fallback_local.outputs.reason || needs.fallback_local.result)) || (needs.context.outputs.use_antigravity != 'true' && 'not enabled') || (needs.context.outputs.same_repo != 'true' && 'fork PR (self-hosted skipped)') || (fromJSON(needs.context.outputs.sleeping || '{}').antigravity && 'cooldown') || needs.antigravity.result }},
+            claude=${{ needs.claude.outputs.reason || needs.fallback_claude.outputs.reason || (needs.context.outputs.demoted_provider == 'claude' && needs.fallback_claude.result) || (needs.context.outputs.use_claude != 'true' && 'not enabled') || (fromJSON(needs.context.outputs.sleeping || '{}').claude && 'cooldown') || needs.claude.result }},
+            codex=${{ needs.codex.outputs.reason || (needs.fallback_local.outputs.provider == 'codex' && (needs.fallback_local.outputs.reason || needs.fallback_local.result)) || (needs.context.outputs.use_codex != 'true' && 'not enabled') || (needs.context.outputs.same_repo != 'true' && 'fork PR (self-hosted skipped)') || (fromJSON(needs.context.outputs.sleeping || '{}').codex && 'cooldown') || needs.codex.result }}
           sleeping: ${{ needs.context.outputs.sleeping }}
           prior: ${{ needs.context.outputs.prior }}
           cloud_disabled: ${{ needs.context.outputs.cloud_disabled }}

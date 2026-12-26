@@ -58,6 +58,12 @@ if [ -z "${RESULT:-}" ] || ! jq -e '(.verdict | type) == "string" and (.findings
   why="${WHY:-no result}"
   next_step="Re-run the workflow."
   case "$why" in
+    *"claude=no token (Dependabot PR has no Actions secrets)"*)
+      next_step="GitHub withholds Actions secrets from Dependabot \`pull_request\` runs. Add \`CLAUDE_CODE_OAUTH_TOKEN\` to Dependabot secrets (\`gh secret set CLAUDE_CODE_OAUTH_TOKEN --app dependabot -R $repo\`) or comment on this PR to trigger a review via \`issue_comment\`."
+      ;;
+    *"claude=no token (fork PR has no Actions secrets)"*)
+      next_step="GitHub withholds Actions secrets from fork \`pull_request\` runs and self-hosted runners are skipped on forks. Review this PR manually or trigger a trusted review after verifying the diff."
+      ;;
     *"claude=no token"*)
       next_step="Configure \`CLAUDE_CODE_OAUTH_TOKEN\` (run \`gaffer auth claude $repo\` or \`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo\`) or install and log in \`claude\` on a self-hosted runner, then re-run the workflow."
       ;;
