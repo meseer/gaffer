@@ -1,0 +1,35 @@
+name: Gaffer GitHub Token
+description: Mint a short-lived GitHub App installation token (`gaffer[bot]`) when GAFFER_APP_ID and GAFFER_APP_PRIVATE_KEY are configured, or fall back seamlessly to GITHUB_TOKEN (`github-actions[bot]`).
+
+inputs:
+  app_id:
+    description: Optional GitHub App Client ID (Iv...) or numeric App ID
+    required: false
+    default: ''
+  private_key:
+    description: Optional GitHub App private key PEM
+    required: false
+    default: ''
+  fallback_token:
+    description: Fallback token (typically github.token) when no GitHub App is configured
+    required: true
+
+outputs:
+  token:
+    description: Installation access token if GitHub App is configured, else fallback_token
+    value: ${{ steps.app.outputs.token || inputs.fallback_token }}
+  bot_login:
+    description: Expected GitHub bot login (e.g. gaffer[bot] or github-actions[bot])
+    value: ${{ steps.app.outputs.app-slug != '' && format('{0}[bot]', steps.app.outputs.app-slug) || 'github-actions[bot]' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Mint GitHub App installation token
+      id: app
+      if: inputs.app_id != '' && inputs.private_key != ''
+      uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+      with:
+        client-id: ${{ startsWith(inputs.app_id, 'Iv') && inputs.app_id || '' }}
+        app-id: ${{ !startsWith(inputs.app_id, 'Iv') && inputs.app_id || '' }}
+        private-key: ${{ inputs.private_key }}

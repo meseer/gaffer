@@ -2,6 +2,12 @@
 
 Shared agent automation, adversarial PR review workflows, and onboarding CLI for `meseer/*` repositories.
 
+## Design tenets
+
+- **Minimal onboarding friction, maximum sensible defaults:** Every capability works out of the box with zero required config files or external secrets; customization and opt-outs exist when you need them.
+- **Strict read-only AI boundaries:** Model jobs run read-only over the checkout with zero write tokens or app secrets; trusted non-AI steps handle all GitHub/Linear writes.
+- **Zero-token ambient ergonomics:** Status bars, plugins, and PR watchers consume zero LLM tokens.
+
 ## Capabilities
 
 | Module | Status | What it does |
@@ -64,7 +70,7 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-No other files are required; optional per-repo overrides live in `.github/gaffer.yml`. See [docs/cli.md](docs/cli.md), [docs/adopting.md](docs/adopting.md), and [docs/review.md](docs/review.md).
+No other files are required; optional per-repo overrides live in `.github/gaffer.yml`. See [docs/cli.md](docs/cli.md), [docs/adopting.md](docs/adopting.md), [docs/review.md](docs/review.md), [docs/steward.md](docs/steward.md), and [docs/github-app.md](docs/github-app.md) (optional `gaffer[bot]` identity).
 
 ## Run tests locally
 

@@ -27,3 +27,5 @@ jobs:
     uses: meseer/gaffer/.github/workflows/review.yml@{{.Ref}}
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{"{{"}} secrets.CLAUDE_CODE_OAUTH_TOKEN {{"}}"}}
+      GAFFER_APP_ID: ${{"{{"}} secrets.GAFFER_APP_ID {{"}}"}}
+      GAFFER_APP_PRIVATE_KEY: ${{"{{"}} secrets.GAFFER_APP_PRIVATE_KEY {{"}}"}}

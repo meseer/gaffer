@@ -100,6 +100,18 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)
         self.assertIn("'none'", wf)
 
+    def test_github_app_token_action_is_sha_pinned_and_never_passed_to_model_jobs(self):
+        """GitHub App identity mints tokens via SHA-pinned action and never leaks keys to AI model jobs."""
+        action = read("actions/github-token/action.yml")
+        self.assertRegex(action, r"actions/create-github-app-token@[0-9a-f]{40}")
+        # Verify AI model jobs in review.yml and steward.yml do not reference GAFFER_APP_PRIVATE_KEY.
+        review_wf = read(".github/workflows/review.yml")
+        model_slice = review_wf[review_wf.index("\n  antigravity:"):review_wf.index("\n  report:")]
+        self.assertNotIn("GAFFER_APP_PRIVATE_KEY", model_slice)
+        steward_wf = read(".github/workflows/steward.yml")
+        steward_model_slice = steward_wf[steward_wf.index("\n  antigravity:"):steward_wf.index("\n  publish:")]
+        self.assertNotIn("GAFFER_APP_PRIVATE_KEY", steward_model_slice)
+
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):

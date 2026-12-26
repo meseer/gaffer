@@ -85,6 +85,12 @@ on:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: Optional Claude Code OAuth token (required only if Claude Actions runs)
         required: false
+      GAFFER_APP_ID:
+        description: Optional GitHub App Client ID (Iv...) or App ID to post reviews as gaffer[bot]
+        required: false
+      GAFFER_APP_PRIVATE_KEY:
+        description: Optional GitHub App private key PEM to post reviews as gaffer[bot]
+        required: false
 
 permissions:
   contents: read
@@ -126,9 +132,16 @@ jobs:
       cloud_disabled: ${{ steps.prep.outputs.cloud_disabled }}
       quota_count: ${{ steps.prep.outputs.quota_count }}
     env:
-      GH_TOKEN: ${{ github.token }}
       NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
     steps:
+      - name: Resolve GitHub token
+        id: gh_token
+        uses: meseer/gaffer/actions/github-token@v0
+        with:
+          app_id: ${{ secrets.GAFFER_APP_ID }}
+          private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
+          fallback_token: ${{ github.token }}
+
       # Always judge the PR against main's rules and docs, never the PR's own edits to them.
       - name: Check out trusted docs and review config from main
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -149,6 +162,9 @@ jobs:
       - name: Prepare review context
         id: prep
         uses: meseer/gaffer/actions/review-prepare@v0
+        env:
+          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GAFFER_BOT_LOGIN: ${{ steps.gh_token.outputs.bot_login }}
         with:
           number: ${{ env.NUMBER }}
           marker: ${{ inputs.marker }}
@@ -498,11 +514,19 @@ jobs:
       pull-requests: write
       issues: write
       statuses: write
-    env:
-      GH_TOKEN: ${{ github.token }}
     steps:
+      - name: Resolve GitHub token
+        id: gh_token
+        uses: meseer/gaffer/actions/github-token@v0
+        with:
+          app_id: ${{ secrets.GAFFER_APP_ID }}
+          private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
+          fallback_token: ${{ github.token }}
+
       - name: Post verdict or record cooldown
         uses: meseer/gaffer/actions/review-verdict@v0
+        env:
+          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
         with:
           number: ${{ needs.context.outputs.number }}
           head: ${{ needs.context.outputs.head }}

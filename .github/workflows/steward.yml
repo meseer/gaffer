@@ -88,6 +88,12 @@ on:
       CLOUDFLARE_ANALYTICS_TOKEN:
         description: Optional read-only Cloudflare Account Analytics token
         required: false
+      GAFFER_APP_ID:
+        description: Optional GitHub App Client ID (Iv...) or App ID to post reports/issues as gaffer[bot]
+        required: false
+      GAFFER_APP_PRIVATE_KEY:
+        description: Optional GitHub App private key PEM to post reports/issues as gaffer[bot]
+        required: false
 
 permissions:
   contents: read
@@ -111,10 +117,17 @@ jobs:
       claude_turns: ${{ steps.due.outputs.claude_turns }}
       config_json: ${{ steps.due.outputs.config_json }}
     env:
-      GH_TOKEN: ${{ github.token }}
       LINEAR_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}
       LINEAR_CLIENT_SECRET: ${{ secrets.LINEAR_STEWARD_CLIENT_SECRET }}
     steps:
+      - name: Resolve GitHub token
+        id: gh_token
+        uses: meseer/gaffer/actions/github-token@v0
+        with:
+          app_id: ${{ secrets.GAFFER_APP_ID }}
+          private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
+          fallback_token: ${{ github.token }}
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: config
@@ -125,6 +138,9 @@ jobs:
       - name: Check whether steward is due
         id: due
         uses: meseer/gaffer/actions/steward-due@v0
+        env:
+          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GAFFER_BOT_LOGIN: ${{ steps.gh_token.outputs.bot_login }}
         with:
           config_dir: config
           event: ${{ inputs.tick && 'schedule' || github.event_name }}
@@ -147,15 +163,25 @@ jobs:
       issues: read
       pull-requests: read
     env:
-      GH_TOKEN: ${{ github.token }}
       LINEAR_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}
       LINEAR_CLIENT_SECRET: ${{ secrets.LINEAR_STEWARD_CLIENT_SECRET }}
       CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
     steps:
+      - name: Resolve GitHub token
+        id: gh_token
+        uses: meseer/gaffer/actions/github-token@v0
+        with:
+          app_id: ${{ secrets.GAFFER_APP_ID }}
+          private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
+          fallback_token: ${{ github.token }}
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Gather weekly context
         uses: meseer/gaffer/actions/steward-gather@v0
+        env:
+          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GAFFER_BOT_LOGIN: ${{ steps.gh_token.outputs.bot_login }}
         with:
           config_json: ${{ needs.due.outputs.config_json }}
           out_dir: .steward-context
@@ -287,10 +313,17 @@ jobs:
       contents: read
       issues: write
     env:
-      GH_TOKEN: ${{ github.token }}
       LINEAR_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}
       LINEAR_CLIENT_SECRET: ${{ secrets.LINEAR_STEWARD_CLIENT_SECRET }}
     steps:
+      - name: Resolve GitHub token
+        id: gh_token
+        uses: meseer/gaffer/actions/github-token@v0
+        with:
+          app_id: ${{ secrets.GAFFER_APP_ID }}
+          private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
+          fallback_token: ${{ github.token }}
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: steward-context
@@ -298,6 +331,9 @@ jobs:
 
       - name: Publish report and debt issues
         uses: meseer/gaffer/actions/steward-publish@v0
+        env:
+          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GAFFER_BOT_LOGIN: ${{ steps.gh_token.outputs.bot_login }}
         with:
           result: ${{ needs.antigravity.outputs.result || needs.claude.outputs.result }}
           context_dir: .steward-context

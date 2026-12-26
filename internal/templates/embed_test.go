@@ -19,6 +19,9 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 	if !strings.Contains(review, "CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}") {
 		t.Fatalf("missing explicit CLAUDE_CODE_OAUTH_TOKEN in review.yml:\n%s", review)
 	}
+	if !strings.Contains(review, "GAFFER_APP_PRIVATE_KEY: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}") {
+		t.Fatalf("missing explicit GAFFER_APP_PRIVATE_KEY in review.yml:\n%s", review)
+	}
 
 	retry, err := Render("review-retry.yml.tmpl", WorkflowData{Ref: "v0"})
 	if err != nil {
@@ -26,6 +29,9 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 	}
 	if !strings.Contains(retry, "uses: meseer/gaffer/.github/workflows/review-retry.yml@v0") {
 		t.Fatalf("missing pinned ref in review-retry.yml:\n%s", retry)
+	}
+	if !strings.Contains(retry, "GAFFER_APP_ID: ${{ secrets.GAFFER_APP_ID }}") {
+		t.Fatalf("missing explicit GAFFER_APP_ID in review-retry.yml:\n%s", retry)
 	}
 
 	steward, err := Render("steward.yml.tmpl", WorkflowData{Ref: "v0"})

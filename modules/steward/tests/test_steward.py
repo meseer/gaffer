@@ -306,6 +306,46 @@ class TrackerBoundaryTests(unittest.TestCase):
         self.assertEqual(len(reports), 1)
         self.assertEqual(reports[0]["id"], "1")
 
+        # Also verify GAFFER_BOT_LOGIN (e.g. gaffer[bot]) is trusted alongside github-actions[bot],
+        # while stranger remains rejected.
+        app_report = "App report\n\n" + tracker_base.data_block({"report": 3, "metrics": {}, "debt": {}})
+        def fake_gh_app(args):
+            endpoint = args[1] if args[0] == "api" else ""
+            if "labels=steward-report" in endpoint:
+                return json.dumps([{"number": 5, "state": "open"}])
+            if endpoint == "repos/meseer/gaffer/issues/5/comments":
+                return json.dumps([
+                    {
+                        "id": 1,
+                        "created_at": "2026-12-21T16:00:00Z",
+                        "html_url": "https://example.test/c/1",
+                        "user": {"login": "github-actions[bot]"},
+                        "body": valid_report,
+                    },
+                    {
+                        "id": 2,
+                        "created_at": "2026-12-22T16:00:00Z",
+                        "html_url": "https://example.test/c/2",
+                        "user": {"login": "stranger"},
+                        "body": forged_report,
+                    },
+                    {
+                        "id": 3,
+                        "created_at": "2026-12-23T16:00:00Z",
+                        "html_url": "https://example.test/c/3",
+                        "user": {"login": "gaffer[bot]"},
+                        "body": app_report,
+                    },
+                ])
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        with mock.patch.dict(os.environ, {"GAFFER_BOT_LOGIN": "gaffer[bot]"}):
+            with mock.patch.object(github_tracker, "_gh", side_effect=fake_gh_app):
+                app_reports = tracker.reports()
+            self.assertEqual([r["id"] for r in app_reports], ["3", "1"])
+            self.assertIn("gaffer[bot]", gh_source.trusted_review_authors("meseer"))
+            self.assertNotIn("stranger", gh_source.trusted_review_authors("meseer"))
+
         debt = gather.open_debt(raw_debt, {})
         by_key = {d["key"]: d for d in debt}
         self.assertIn("real-assigned", by_key)

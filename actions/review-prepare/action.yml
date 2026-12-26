@@ -147,8 +147,9 @@ runs:
         fi
 
         # Incremental diff since the last completed review round.
-        previous=$(jq -r --arg owner "${GITHUB_REPOSITORY%%/*}" --arg marker "$MARKER" '
-          [.[] | select(.user.login == "github-actions[bot]" or .user.login == $owner)
+        bot_login="${GAFFER_BOT_LOGIN:-github-actions[bot]}"
+        previous=$(jq -r --arg owner "${GITHUB_REPOSITORY%%/*}" --arg bot "$bot_login" --arg marker "$MARKER" '
+          [.[] | select(.user.login == "github-actions[bot]" or .user.login == $bot or .user.login == $owner)
            | select(.body | test("(?m)^<!-- " + $marker + " -->\\s*$"))
            | .body | [scan("(?m)^<!-- " + $marker + "-head: ([0-9a-f]{40}) -->$")]
            | last | .[0]] | last // empty
