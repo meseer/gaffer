@@ -1,4 +1,4 @@
-# Gaffer reviews its own PRs using the released @v1 tag on main — never the
+# Gaffer reviews its own PRs using the released @v0 tag on main — never the
 # PR's own edits to the review engine or sandbox gate.
 
 name: Review
@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   review:
-    uses: meseer/gaffer/.github/workflows/review.yml@v1
+    uses: meseer/gaffer/.github/workflows/review.yml@v0
     with:
       high_risk_globs: |
         modules/*

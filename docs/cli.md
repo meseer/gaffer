@@ -4,14 +4,25 @@ A zero-dependency Go CLI for onboarding repositories to `meseer/gaffer`, managin
 
 ## Install
 
-### From a local checkout
+### Homebrew (recommended on macOS)
 
 ```bash
-cd /Users/mykhailo/projects/gaffer
-go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
+brew install meseer/tap/gaffer
 ```
 
-Prebuilt release tarballs (`darwin/arm64`, `darwin/amd64`, `linux/amd64`) are published automatically on semver tags via `.github/workflows/release-cli.yml`. A Homebrew formula will be added once `v1.0.0` is tagged.
+Upgrade later with `brew upgrade gaffer`. The formula in `meseer/homebrew-tap` tracks tagged `v0.1.0+` releases published by `.github/workflows/release-cli.yml`.
+
+### Prebuilt release tarballs
+
+Cross-platform release archives (`darwin/arm64`, `darwin/amd64`, `linux/amd64`) plus `SHA256SUMS.txt` are attached to every GitHub Release on semver tags (`v0.1.0`, `v0.1.0-rc1`, ...).
+
+### From source
+
+```bash
+git clone https://github.com/meseer/gaffer.git
+cd gaffer
+go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
+```
 
 ## Commands
 
@@ -22,7 +33,7 @@ Guided single-command onboarding:
 2. Registers and bootstraps a headless macOS LaunchDaemon runner under `ci` (`gaffer runner add`).
 3. Checks `CLAUDE_CODE_OAUTH_TOKEN` presence on the repository and prints a `gaffer doctor` summary.
 
-Flags: `--dir`, `--ref v1` (or `v1.0.0-rc1`), `--with-config`, `--skip-runner`, `--skip-workflows`, `--allow-public`, `--yes`, `--dry-run`.
+Flags: `--dir`, `--ref v0` (or `v0.1.0-rc1`), `--with-config`, `--skip-runner`, `--skip-workflows`, `--allow-public`, `--yes`, `--dry-run`.
 
 ### `gaffer enable [flags] <module>[,<module>...]`
 
@@ -31,7 +42,7 @@ Writes thin caller workflow files (`review`, `steward`) without overwriting cust
 ```bash
 gaffer enable review
 gaffer enable review,steward
-gaffer enable --ref v1.0.0-rc1 --with-config review
+gaffer enable --ref v0.1.0-rc1 --with-config review
 ```
 
 ### `gaffer runner <add|list|status|remove|prune>`

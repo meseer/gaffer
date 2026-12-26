@@ -1,30 +1,30 @@
 #!/usr/bin/env bash
-# Cut a self-contained immutable gaffer release tag (e.g. v1.0.0 or v1.1.0-rc1)
+# Cut a self-contained immutable gaffer release tag (e.g. v0.1.0 or v0.1.0-rc1)
 # whose internal composite action refs point to that exact tag, so candidates
-# can be tested end-to-end on one repo before moving the floating `v1` tag.
+# can be tested end-to-end on one repo before moving the floating major tag (`v0`, `v1`, ...).
 #
 # Usage:
-#   scripts/release.sh <tag> [--move-v1] [--push]
+#   scripts/release.sh <tag> [--move-major] [--push]
 #
 # Examples:
-#   scripts/release.sh v1.0.0-rc1 --push        # test on one repo via @v1.0.0-rc1
-#   scripts/release.sh v1.0.0 --move-v1 --push  # promote and move floating v1
+#   scripts/release.sh v0.1.0-rc1 --push            # test on one repo via @v0.1.0-rc1
+#   scripts/release.sh v0.1.0 --move-major --push   # promote and move floating v0
 
 set -euo pipefail
 
 if [ $# -lt 1 ]; then
-  echo "Usage: $0 <tag> [--move-v1] [--push]" >&2
+  echo "Usage: $0 <tag> [--move-major] [--push]" >&2
   exit 2
 fi
 
 tag=$1
 shift
-move_v1=false
+move_major=false
 do_push=false
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --move-v1) move_v1=true ;;
+    --move-major) move_major=true ;;
     --push) do_push=true ;;
     *) echo "Unknown flag: $1" >&2; exit 2 ;;
   esac
@@ -32,7 +32,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-  echo "Tag must look like v1.0.0 or v1.1.0-rc1 (got: $tag)" >&2
+  echo "Tag must look like v0.1.0 or v0.1.0-rc1 (got: $tag)" >&2
   exit 2
 fi
 
@@ -80,7 +80,7 @@ fi
 git -C "$worktree" tag -a "$tag" -m "Release $tag"
 echo "Created tag $tag at $(git rev-parse --short "$tag") (from $orig_ref)"
 
-if [ "$move_v1" = true ]; then
+if [ "$move_major" = true ]; then
   major="v${tag#v}"
   major="${major%%.*}"
   git tag -f "$major" "$tag^{commit}"
@@ -89,7 +89,7 @@ fi
 
 if [ "$do_push" = true ]; then
   git push origin "refs/tags/$tag"
-  if [ "$move_v1" = true ]; then
+  if [ "$move_major" = true ]; then
     git push -f origin "refs/tags/$major"
   fi
 fi

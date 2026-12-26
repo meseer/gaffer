@@ -6,11 +6,11 @@ import (
 )
 
 func TestRenderWorkflowTemplates(t *testing.T) {
-	review, err := Render("review.yml.tmpl", WorkflowData{Ref: "v1.0.0-rc1"})
+	review, err := Render("review.yml.tmpl", WorkflowData{Ref: "v0.1.0-rc1"})
 	if err != nil {
 		t.Fatalf("render review.yml: %v", err)
 	}
-	if !strings.Contains(review, "uses: meseer/gaffer/.github/workflows/review.yml@v1.0.0-rc1") {
+	if !strings.Contains(review, "uses: meseer/gaffer/.github/workflows/review.yml@v0.1.0-rc1") {
 		t.Fatalf("missing pinned ref in review.yml:\n%s", review)
 	}
 	if strings.Contains(review, "secrets: inherit") {
@@ -20,19 +20,19 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 		t.Fatalf("missing explicit CLAUDE_CODE_OAUTH_TOKEN in review.yml:\n%s", review)
 	}
 
-	retry, err := Render("review-retry.yml.tmpl", WorkflowData{Ref: "v1"})
+	retry, err := Render("review-retry.yml.tmpl", WorkflowData{Ref: "v0"})
 	if err != nil {
 		t.Fatalf("render review-retry.yml: %v", err)
 	}
-	if !strings.Contains(retry, "uses: meseer/gaffer/.github/workflows/review-retry.yml@v1") {
+	if !strings.Contains(retry, "uses: meseer/gaffer/.github/workflows/review-retry.yml@v0") {
 		t.Fatalf("missing pinned ref in review-retry.yml:\n%s", retry)
 	}
 
-	steward, err := Render("steward.yml.tmpl", WorkflowData{Ref: "v1"})
+	steward, err := Render("steward.yml.tmpl", WorkflowData{Ref: "v0"})
 	if err != nil {
 		t.Fatalf("render steward.yml: %v", err)
 	}
-	if !strings.Contains(steward, "uses: meseer/gaffer/.github/workflows/steward.yml@v1") {
+	if !strings.Contains(steward, "uses: meseer/gaffer/.github/workflows/steward.yml@v0") {
 		t.Fatalf("missing pinned ref in steward.yml:\n%s", steward)
 	}
 	if strings.Contains(steward, "secrets: inherit") {

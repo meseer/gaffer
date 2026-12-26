@@ -38,22 +38,22 @@ When a caller repo has no `.github/review/tier.sh`, `modules/review/default-tier
 
 ## Self-review
 
-`gaffer` dogfoods itself via `.github/workflows/self-review.yml`, which calls `meseer/gaffer/.github/workflows/review.yml@v1` with `high_risk_globs: modules/*` (so edits to `modules/review/prompt-base.md` and engine scripts are always reviewed at `high` tier by the released `@v1` engine, never the PR's unreviewed edits).
+`gaffer` dogfoods itself via `.github/workflows/self-review.yml`, which calls `meseer/gaffer/.github/workflows/review.yml@v0` with `high_risk_globs: modules/*` (so edits to `modules/review/prompt-base.md` and engine scripts are always reviewed at `high` tier by the released `@v0` engine, never the PR's unreviewed edits).
 
 ## Releasing and testing candidates
 
-Use `scripts/release.sh` to cut an immutable release tag whose internal `meseer/gaffer/actions/*` refs all point to that exact tag, so changes can be tested end-to-end on one repo before moving `v1`:
+Use `scripts/release.sh` to cut an immutable release tag whose internal `meseer/gaffer/actions/*` refs all point to that exact tag, so changes can be tested end-to-end on one repo before moving `v0`:
 
 ```bash
 # 1. Cut and push a testable release candidate:
-scripts/release.sh v1.1.0-rc1 --push
-# Point one caller repo at @v1.1.0-rc1 to verify end-to-end.
+scripts/release.sh v0.1.0-rc1 --push
+# Point one caller repo at @v0.1.0-rc1 to verify end-to-end.
 
-# 2. Once verified, promote and move the floating v1 tag:
-scripts/release.sh v1.1.0 --move-v1 --push
+# 2. Once verified, promote and move the floating v0 tag:
+scripts/release.sh v0.1.0 --move-major --push
 
 # Rollback (if ever needed):
-git tag -f v1 v1.0.0^{commit} && git push -f origin refs/tags/v1
+git tag -f v0 v0.1.0^{commit} && git push -f origin refs/tags/v0
 ```
 
 ## Migrating from `pitchside`
