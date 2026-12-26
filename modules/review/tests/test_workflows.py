@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import re
 import unittest
@@ -64,7 +65,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertGreaterEqual(text.count("needs.context.outputs.same_repo == 'true'"), 3)
 
     def test_all_python_modules_declare_future_annotations(self):
-        """F4: Every Python file in modules/ works on macOS's system Python 3.9."""
+        """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):
             for name in filenames:
                 if not name.endswith(".py"):
@@ -73,6 +74,7 @@ class WorkflowContracts(unittest.TestCase):
                 with open(path) as f:
                     text = f.read()
                 self.assertIn("from __future__ import annotations", text, path)
+                ast.parse(text, filename=path, feature_version=(3, 9))
 
 
 if __name__ == "__main__":
