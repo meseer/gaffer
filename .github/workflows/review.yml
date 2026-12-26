@@ -136,7 +136,7 @@ jobs:
     steps:
       - name: Resolve GitHub token
         id: gh_token
-        uses: meseer/gaffer/actions/github-token@v0
+        uses: meseer/gaffer/actions/github-token@v0.3.0
         with:
           app_id: ${{ secrets.GAFFER_APP_ID }}
           private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
@@ -166,7 +166,7 @@ jobs:
 
       - name: Prepare review context
         id: prep
-        uses: meseer/gaffer/actions/review-prepare@v0
+        uses: meseer/gaffer/actions/review-prepare@v0.3.0
         env:
           GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
           GAFFER_BOT_LOGIN: ${{ steps.gh_token.outputs.bot_login }}
@@ -242,7 +242,7 @@ jobs:
 
       - name: Review with Antigravity
         id: agy
-        uses: meseer/gaffer/actions/review-antigravity@v0
+        uses: meseer/gaffer/actions/review-antigravity@v0.3.0
         with:
           model: ${{ needs.context.outputs.agy_model }}
           number: ${{ needs.context.outputs.number }}
@@ -314,7 +314,7 @@ jobs:
       - name: Review with Claude
         id: claude
         if: steps.avail.outputs.mode != 'skip'
-        uses: meseer/gaffer/actions/review-claude@v0
+        uses: meseer/gaffer/actions/review-claude@v0.3.0
         with:
           model: ${{ needs.context.outputs.claude_model }}
           effort: ${{ needs.context.outputs.claude_effort }}
@@ -362,7 +362,7 @@ jobs:
 
       - name: Review with Codex
         id: codex
-        uses: meseer/gaffer/actions/review-codex@v0
+        uses: meseer/gaffer/actions/review-codex@v0.3.0
         with:
           model: ${{ needs.context.outputs.codex_model }}
           effort: ${{ needs.context.outputs.codex_effort }}
@@ -417,7 +417,7 @@ jobs:
       - name: Fallback review with Antigravity
         id: agy
         if: needs.context.outputs.demoted_provider == 'antigravity'
-        uses: meseer/gaffer/actions/review-antigravity@v0
+        uses: meseer/gaffer/actions/review-antigravity@v0.3.0
         with:
           model: ${{ needs.context.outputs.agy_model }}
           number: ${{ needs.context.outputs.number }}
@@ -442,7 +442,7 @@ jobs:
       - name: Fallback review with Codex
         id: codex
         if: needs.context.outputs.demoted_provider == 'codex'
-        uses: meseer/gaffer/actions/review-codex@v0
+        uses: meseer/gaffer/actions/review-codex@v0.3.0
         with:
           model: ${{ needs.context.outputs.codex_model }}
           effort: ${{ needs.context.outputs.codex_effort }}
@@ -515,7 +515,7 @@ jobs:
       - name: Fallback review with Claude
         id: claude
         if: steps.avail.outputs.mode != 'skip'
-        uses: meseer/gaffer/actions/review-claude@v0
+        uses: meseer/gaffer/actions/review-claude@v0.3.0
         with:
           model: ${{ needs.context.outputs.claude_model }}
           effort: ${{ needs.context.outputs.claude_effort }}
@@ -541,7 +541,7 @@ jobs:
     steps:
       - name: Resolve GitHub token
         id: gh_token
-        uses: meseer/gaffer/actions/github-token@v0
+        uses: meseer/gaffer/actions/github-token@v0.3.0
         with:
           app_id: ${{ secrets.GAFFER_APP_ID }}
           private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
@@ -552,7 +552,7 @@ jobs:
           permission_statuses: write
 
       - name: Post verdict or record cooldown
-        uses: meseer/gaffer/actions/review-verdict@v0
+        uses: meseer/gaffer/actions/review-verdict@v0.3.0
         env:
           GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
         with:
