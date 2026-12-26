@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run Python unit tests
+        run: python3 -m unittest discover -s modules/review/tests -v
+
+      - name: Check shell scripts and JSON schemas
+        run: |
+          set -euo pipefail
+          for f in modules/review/*.sh; do
+            bash -n "$f"
+          done
+          jq -e . modules/providers/models.json >/dev/null
+          jq -e . modules/review/schema.json >/dev/null
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck modules/review/*.sh
+          fi
+
+      - name: Validate workflow and action YAML syntax
+        run: |
+          python3 - <<'PY'
+          import glob, sys, yaml
+          files = sorted(glob.glob(".github/workflows/*.yml") + glob.glob("actions/*/action.yml"))
+          for path in files:
+              with open(path) as f:
+                  data = yaml.safe_load(f)
+              assert isinstance(data, dict), f"{path} did not parse as a mapping"
+              print(f"OK {path}")
+          PY

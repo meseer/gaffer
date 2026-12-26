@@ -1,0 +1,30 @@
+# Gaffer reviews its own PRs using the released @v1 tag on main — never the
+# PR's own edits to the review engine or sandbox gate.
+
+name: Review
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: >-
+    review-${{ github.event.pull_request.number || github.event.issue.number }}-${{
+    (github.event_name == 'pull_request' ||
+     (github.event.action == 'created' &&
+      github.event.comment.user.login == github.repository_owner &&
+      !contains(github.event.comment.body, '<!-- gaffer-review'))) && 'round' || github.run_id }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+  statuses: write
+
+jobs:
+  review:
+    uses: meseer/gaffer/.github/workflows/review.yml@v1
+    secrets: inherit

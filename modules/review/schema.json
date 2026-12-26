@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "findings", "comment"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "description": "One line for the owner: the outcome in plain words."
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "label", "standard", "title", "status"],
+        "properties": {
+          "id": { "type": "string", "description": "F1, F2, ... kept stable across rounds." },
+          "label": { "type": "string", "enum": ["blocking", "issue", "suggestion", "question"] },
+          "standard": { "type": "string", "description": "A rule or standard ID from the repo's docs, or NONE." },
+          "title": { "type": "string" },
+          "status": { "type": "string", "enum": ["open", "resolved", "escalated"] },
+          "resolution": { "type": "string", "description": "How it was resolved, or why it is still open." }
+        }
+      }
+    },
+    "comment": {
+      "type": "string",
+      "description": "The full review comment in Markdown."
+    }
+  }
+}

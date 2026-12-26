@@ -1,0 +1,19 @@
+name: Gaffer Review Retry
+description: Re-run PR review workflows whose provider cooldowns have elapsed.
+
+inputs:
+  status_context:
+    required: false
+    default: review
+
+runs:
+  using: composite
+  steps:
+    - name: Re-run stalled review rounds
+      shell: bash
+      env:
+        GH_REPO: ${{ github.repository }}
+        STATUS_CONTEXT: ${{ inputs.status_context }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../../modules/review/retry.py"

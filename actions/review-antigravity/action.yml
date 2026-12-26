@@ -1,0 +1,172 @@
+name: Gaffer Review with Antigravity
+description: Run a read-only sandboxed PR review using Antigravity (`agy`).
+
+inputs:
+  model:
+    required: true
+  number:
+    required: true
+  head:
+    required: true
+  round:
+    required: true
+  tier:
+    required: true
+  allow_fallback:
+    description: If true, failures do not fail the step so fallback providers can run
+    required: false
+    default: 'true'
+
+outputs:
+  structured_output:
+    value: ${{ steps.agy.outputs.structured_output }}
+  model:
+    value: ${{ steps.agy.outputs.model }}
+  usage:
+    value: ${{ steps.usage.outputs.line }}
+  limited_until:
+    value: ${{ steps.failure.outputs.limited_until }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Antigravity review
+      id: agy
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        NUMBER: ${{ inputs.number }}
+        HEAD: ${{ inputs.head }}
+        ROUND: ${{ inputs.round }}
+        TIER: ${{ inputs.tier }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:$PATH"
+        file="$RUNNER_TEMP/agy-execution-output.json"
+        err="$RUNNER_TEMP/agy-execution-stderr.txt"
+        gate="$RUNNER_TEMP/agy-readonly-gate.py"
+        if ! command -v agy >/dev/null 2>&1; then
+          jq -n '{status: "ERROR", error: "agy is not installed on this runner"}' > "$file"
+          exit 1
+        fi
+        # Remove any PR customization roots before any agy invocation.
+        rm -rf .agents .agent _agents _agent
+        echo "model=$MODEL" >> "$GITHUB_OUTPUT"
+        echo "Model: $MODEL" >> "$GITHUB_STEP_SUMMARY"
+
+        cp "$GITHUB_ACTION_PATH/../../modules/review/agy_gate.py" "$gate"
+        chmod +x "$gate"
+        mkdir -p .agents
+        jq -n --arg cmd "python3 \"$gate\"" \
+          '{"review-readonly":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":$cmd,"timeout":5}]}]}}' \
+          > .agents/hooks.json
+        cp .git/config "$RUNNER_TEMP/git-config.bak"
+
+        prompt="Review pull request #$NUMBER at $HEAD: round $ROUND, tier $TIER.
+
+        Your instructions are in .review-context/config/.gaffer/prompt.md.
+        Read that file first and follow it exactly. Return your result in the
+        structured output; do not post anything to GitHub yourself."
+
+        settings='{
+          "toolPermission": "proceed-in-sandbox",
+          "useG1Credits": true,
+          "permissions": {
+            "deny": [
+              "write_file",
+              "edit_file",
+              "read_url",
+              "execute_url",
+              "download_url"
+            ]
+          }
+        }'
+        set +e
+        agy -p "$prompt" \
+          --model "$MODEL" \
+          --output-format json \
+          --json-schema .review-context/config/.gaffer/schema.json \
+          --print-timeout 25m \
+          --disable-slash-commands \
+          --sandbox \
+          --settings "$settings" \
+          > "$file" 2> "$err"
+        code=$?
+        set -e
+
+        cp "$RUNNER_TEMP/git-config.bak" .git/config
+        rm -rf .agents .agent _agents _agent "$gate" "$RUNNER_TEMP/git-config.bak" .git/hooks/*
+        git checkout -q -- . && git clean -fdq -e .review-context
+
+        if [ -s "$err" ]; then
+          cat "$err" >&2
+        fi
+        if [ "$code" -ne 0 ] || [ "$(jq -r '.status // empty' "$file" 2>/dev/null)" != "SUCCESS" ] || \
+           ! jq -e '(.structured_output.verdict | type) == "string" and
+                    (.structured_output.findings | type) == "array" and
+                    (.structured_output.comment | type) == "string"' "$file" >/dev/null 2>&1; then
+          if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+            { cat "$file" "$err" 2>/dev/null; [ -s "$file" ] || [ -s "$err" ] || echo "agy exited with code $code"; } | \
+              jq -Rs '{status: "ERROR", error: .}' > "$file.tmp" && mv "$file.tmp" "$file"
+          elif [ -z "$(jq -r '.error // empty' "$file" 2>/dev/null)" ] && [ -s "$err" ]; then
+            jq --rawfile e "$err" '.error = $e' "$file" > "$file.tmp" && mv "$file.tmp" "$file"
+          fi
+          exit 1
+        fi
+        eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        {
+          echo "structured_output<<$eof"
+          jq -c '.structured_output' "$file"
+          echo "$eof"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Inspect failure for quota limits
+      id: failure
+      if: ${{ !cancelled() && steps.agy.outcome == 'failure' }}
+      shell: bash
+      run: |
+        file="$RUNNER_TEMP/agy-execution-output.json"
+        err="$RUNNER_TEMP/agy-execution-stderr.txt"
+        [ -f "$file" ] || exit 0
+        short_error=""
+        if [ -f "$err" ]; then
+          short_error=$(sed -n 's/^AGY_ERROR: //p' "$err" | jq -Rrs '[split("\n")[] | fromjson? | .short_error | strings | select(length > 0)] | last // ""' 2>/dev/null || true)
+        fi
+        summary=$(jq -c --arg short_error "$short_error" '
+          if $short_error != "" then {status, short_error: $short_error, error, num_turns, duration_seconds}
+          else {status, error, num_turns, duration_seconds} end
+        ' "$file" 2>/dev/null || head -c 2000 "$file")
+        echo "::warning::The Antigravity session ended with: $(printf '%s' "$summary" | head -c 2000)"
+        message=$(jq -r '(.short_error // empty), (.error // empty)' <<< "$summary" 2>/dev/null || true)
+        if grep -qiE 'credits balance is too low|RESOURCE_EXHAUSTED|exhausted your capacity|quota|\b429\b|rate.?limit|hit your .*limit' <<< "$message"; then
+          reset=""
+          if grep -qiE 'reset_time|resets? ' <<< "$message"; then
+            reset=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/limit.py" <<< "$message" || true)
+          fi
+          echo "limited_until=${reset:-0}" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Record usage and prune old transcripts
+      id: usage
+      if: ${{ !cancelled() && steps.agy.outputs.structured_output != '' }}
+      shell: bash
+      run: |
+        file="$RUNNER_TEMP/agy-execution-output.json"
+        cid=$(jq -r '.conversation_id // empty' "$file" 2>/dev/null)
+        transcript="$HOME/.gemini/antigravity-cli/brain/$cid/.system_generated/logs/transcript.jsonl"
+        turns=""
+        if [ -n "$cid" ] && [ -f "$transcript" ]; then
+          turns=$(jq -rs '[.[] | select(.type == "PLANNER_RESPONSE")] | length' "$transcript" 2>/dev/null || true)
+        fi
+        if [ -z "${turns:-}" ] || [ "$turns" = "0" ]; then
+          turns=$(jq -r '.num_turns // "?"' "$file" 2>/dev/null || echo "?")
+        fi
+        line=$(jq -r --arg turns "$turns" '
+          (((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) / 1000 | floor) as $uncached |
+          "\($turns) turns · \($uncached)k uncached · \((.duration_seconds // 0) | floor)s"
+        ' "$file" 2>/dev/null || echo "usage unavailable")
+        echo "line=$line" >> "$GITHUB_OUTPUT"
+        echo "Usage: $line" >> "$GITHUB_STEP_SUMMARY"
+        find "$HOME/.gemini/antigravity-cli/brain" -mindepth 1 -maxdepth 1 -type d -mtime +14 -exec rm -rf {} + 2>/dev/null || true
+        find "$HOME/.gemini/antigravity-cli/conversations" "$HOME/.gemini/antigravity-cli/log" -type f -mtime +14 -delete 2>/dev/null || true

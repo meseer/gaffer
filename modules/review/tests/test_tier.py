@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""Tests for modules/review/default-tier.sh."""
+
+import os
+import subprocess
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(__file__), "..", "default-tier.sh")
+
+
+def classify(paths: list[str], extra_env: dict[str, str] | None = None) -> str:
+    env = {**os.environ, **(extra_env or {})}
+    res = subprocess.run(
+        ["bash", SCRIPT],
+        input="\n".join(paths) + "\n",
+        text=True,
+        capture_output=True,
+        env=env,
+        check=True,
+    )
+    return res.stdout.strip()
+
+
+class DefaultTier(unittest.TestCase):
+    def test_docs_and_tests_only_are_light(self):
+        self.assertEqual(classify(["README.md", "docs/design.md", "test/auth.test.ts", "tests/unit/test_login.py"]), "light")
+
+    def test_regular_source_files_are_normal(self):
+        self.assertEqual(classify(["src/device.ts", "client/http.ts", "README.md"]), "normal")
+
+    def test_high_risk_paths_win_over_light_and_normal(self):
+        for path in (
+            ".github/workflows/deploy.yml",
+            "actions/review-prepare/action.yml",
+            "migrations-uploader/0004_days.sql",
+            "contract/calls.tsp",
+            "wrangler.jsonc",
+            "admin/index.ts",
+            "src/auth.ts",
+            "scripts/deploy.ts",
+        ):
+            self.assertEqual(classify(["README.md", "src/device.ts", path]), "high", path)
+
+    def test_custom_glob_overrides(self):
+        self.assertEqual(classify(["src/queries.ts"], {"HIGH_RISK_GLOBS": "src/queries.ts"}), "high")
+        self.assertEqual(classify(["generated/notes.txt"], {"LIGHT_GLOBS": "generated/*"}), "light")
+
+
+if __name__ == "__main__":
+    unittest.main()
