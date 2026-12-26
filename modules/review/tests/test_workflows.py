@@ -110,6 +110,7 @@ class WorkflowContracts(unittest.TestCase):
             ):
                 self.assertIn(flag, action, f"{rel} missing {flag}")
         wf = read(".github/workflows/review.yml")
+        self.assertIn("allowed_bots: 'dependabot[bot]'", read("actions/review-claude/action.yml"))
         self.assertIn("same_repo: ${{ needs.context.outputs.same_repo }}", wf)
         self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)
         self.assertIn("'none'", wf)

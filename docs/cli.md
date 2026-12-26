@@ -79,13 +79,16 @@ gaffer plugins status               # show installed status plugins
 gaffer plugins uninstall            # remove gaffer plugin registrations cleanly
 ```
 
-### `gaffer auth claude [owner/repo]`
+### `gaffer auth <claude|dependabot> [owner/repo]`
 
-Guided setup for the optional `CLAUDE_CODE_OAUTH_TOKEN` repository secret (needed only for GitHub-hosted `ubuntu-latest` Claude reviews, such as on public repos without a self-hosted runner):
+Guided setup for optional repository secrets:
 
 ```bash
-gaffer auth claude meseer/gaffer        # launches 'claude setup-token' (1-click browser approval) and pipes to gh secret set
-gaffer auth claude --stdin meseer/repo  # pipe an existing sk-ant-oat01-... token directly from stdin
+gaffer auth claude meseer/gaffer              # launches 'claude setup-token' and stores CLAUDE_CODE_OAUTH_TOKEN
+                                              # (auto-mirrors to Dependabot secrets when .github/dependabot.yml exists)
+gaffer auth claude --dependabot meseer/repo   # force mirroring to Dependabot secrets too (--no-dependabot to skip)
+gaffer auth claude --stdin meseer/repo        # pipe an existing sk-ant-oat01-... token directly from stdin
+gaffer auth dependabot meseer/repo            # store DEPENDABOT_MERGE_TOKEN in both Actions and Dependabot secrets
 ```
 
 On private repos with a self-hosted Mac runner where `claude` is already logged in under `ci`, `gaffer` runs the local `claude` CLI natively with zero repository secrets.
