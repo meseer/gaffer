@@ -32,6 +32,7 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 func TestRenderLaunchDaemonPlist(t *testing.T) {
 	plist, err := Render("launchdaemon.plist.tmpl", LaunchDaemonData{
 		Repo:       "meseer/fistful-api",
+		RunnerName: "custom-ci",
 		Label:      "gaffer.runner.fistful-api",
 		UserName:   "ci",
 		HomeDir:    "/Users/ci",
@@ -42,6 +43,7 @@ func TestRenderLaunchDaemonPlist(t *testing.T) {
 	}
 	for _, want := range []string{
 		"<!-- gaffer-repo: meseer/fistful-api -->",
+		"<!-- gaffer-runner: custom-ci -->",
 		"<string>/Users/ci/runners/fistful-api/runsvc.sh</string>",
 		"<key>HOME</key><string>/Users/ci</string>",
 		"<key>ACTIONS_RUNNER_SVC</key><string>1</string>",

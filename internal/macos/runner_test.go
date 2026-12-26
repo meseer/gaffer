@@ -241,13 +241,72 @@ func TestRemoveDeletesMatchingReviewRunnerAndSurfacesErrors(t *testing.T) {
 		t.Fatalf("Remove failed: %v", err)
 	}
 	deletedVar := false
+	idxRmDir, idxRmPlist := -1, -1
+	for i, cmd := range fx.runs {
+		if cmd == "gh variable delete REVIEW_RUNNER --repo meseer/fistful-api" {
+			deletedVar = true
+		}
+		if cmd == "sudo rm -rf /Users/ci/runners/fistful-api" {
+			idxRmDir = i
+		}
+		if cmd == "sudo rm -f "+filepath.Join(dir, "gaffer.runner.fistful-api.plist") {
+			idxRmPlist = i
+		}
+	}
+	if !deletedVar {
+		t.Fatalf("expected REVIEW_RUNNER to be deleted; runs:\n%s", strings.Join(fx.runs, "\n"))
+	}
+	if idxRmDir < 0 || idxRmPlist < 0 || idxRmPlist <= idxRmDir {
+		t.Fatalf("F6: plist must be deleted LAST (after runner dir): rmDir=%d rmPlist=%d", idxRmDir, idxRmPlist)
+	}
+}
+
+func TestRemoveRetryAfterFailedRemoveTokenSucceeds(t *testing.T) {
+	dir := t.TempDir()
+	plistPath := filepath.Join(dir, "gaffer.runner.fistful-api.plist")
+	if err := os.WriteFile(plistPath, []byte("<!-- gaffer-repo: meseer/fistful-api -->\n<!-- gaffer-runner: custom-ci -->\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tokenCalls := 0
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"gh variable list --repo meseer/fistful-api --json name,value": `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"custom-ci\"]"}]`,
+		},
+		errs: map[string]error{
+			"launchctl print system/gaffer.runner.fistful-api": fmt.Errorf("not loaded"),
+		},
+		dynamicOutput: func(k string) (string, error, bool) {
+			if k == "gh api --method POST repos/meseer/fistful-api/actions/runners/remove-token --jq .token" {
+				tokenCalls++
+				if tokenCalls == 1 {
+					return "", fmt.Errorf("transient API error"), true
+				}
+				return "RM_TOK_2\n", nil, true
+			}
+			return "", nil, false
+		},
+	}
+
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: dir, Arch: "arm64"}
+	if err := mgr.Remove(context.Background(), RemoveOptions{Repo: "meseer/fistful-api", Out: &bytes.Buffer{}}); err == nil {
+		t.Fatalf("expected first Remove to fail on RemoveToken error")
+	}
+	// Plist must still exist on disk so a second Remove attempt works!
+	if _, err := os.Stat(plistPath); err != nil {
+		t.Fatalf("F6: plist was deleted before failure completed: %v", err)
+	}
+	if err := mgr.Remove(context.Background(), RemoveOptions{Repo: "meseer/fistful-api", Out: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("F6: second Remove attempt should succeed, got: %v", err)
+	}
+	deletedVar := false
 	for _, cmd := range fx.runs {
 		if cmd == "gh variable delete REVIEW_RUNNER --repo meseer/fistful-api" {
 			deletedVar = true
 		}
 	}
 	if !deletedVar {
-		t.Fatalf("expected REVIEW_RUNNER to be deleted; runs:\n%s", strings.Join(fx.runs, "\n"))
+		t.Fatalf("expected REVIEW_RUNNER (for custom-ci) to be deleted on retry")
 	}
 }
 

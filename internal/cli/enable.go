@@ -138,9 +138,10 @@ func (a *App) Enable(opts EnableOptions) error {
 		}
 		_, statErr := os.Stat(dest)
 		exists := statErr == nil
-		if exists && !opts.Force {
+		if exists {
 			if f.optional {
-				fmt.Fprintf(a.Out, "skip  %s (already exists; pass --force to overwrite)\n", f.rel)
+				// F10: Never overwrite repo-owned agent instructions or gaffer.yml, even with --force.
+				fmt.Fprintf(a.Out, "skip  %s (already exists)\n", f.rel)
 				if f.rel == "AGENTS.md" {
 					fmt.Fprintf(a.Out, "      Make sure %s includes:\n", f.rel)
 					for _, line := range strings.Split(strings.TrimSpace(content), "\n") {
@@ -151,12 +152,14 @@ func (a *App) Enable(opts EnableOptions) error {
 				}
 				continue
 			}
-			if prev, err := os.ReadFile(dest); err == nil && string(prev) == content {
-				fmt.Fprintf(a.Out, "ok    %s (already up to date)\n", f.rel)
+			if !opts.Force {
+				if prev, err := os.ReadFile(dest); err == nil && string(prev) == content {
+					fmt.Fprintf(a.Out, "ok    %s (already up to date)\n", f.rel)
+					continue
+				}
+				fmt.Fprintf(a.Out, "skip  %s (already exists with local edits; pass --force to overwrite)\n", f.rel)
 				continue
 			}
-			fmt.Fprintf(a.Out, "skip  %s (already exists with local edits; pass --force to overwrite)\n", f.rel)
-			continue
 		}
 		if opts.DryRun {
 			fmt.Fprintf(a.Out, "[dry-run] write %s\n", f.rel)

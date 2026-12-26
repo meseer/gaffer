@@ -27,14 +27,18 @@ matches_extra() {
   return 1
 }
 
-# Word-boundary regex for security/access-control filenames so short words like
-# `rls`, `lock`, and `key` do not match `urls.ts`, `clock.ts`, `blocks/`, or `keyboard.ts`.
-HIGH_WORD_RE='(^|[/._-])(auth|oauth|security|crypto|encrypt|decrypt|cipher|token|tokens|session|sessions|secret|secrets|key|keys|lock|backup|invite|invites|permission|permissions|policy|policies|rls)([/._-]|$)'
+# Unambiguous security stems match anywhere (case-insensitive), covering camelCase
+# and longer forms like authService.ts, authentication.ts, tokenStore.ts, encryption.ts, backups.ts.
+HIGH_STEM_RE='(auth|crypt|cipher|token|session|secret|security|permission|policy|policies|invite|backup)'
+# Short stems (`key(s)`, `lock(s)`, `rls`) use word boundaries after splitting camelCase
+# so `keyStore.kt` matches while `urls.ts`, `clock.ts`, `blocks/`, and `keyboard.ts` stay normal.
+HIGH_WORD_RE='(^|[/._-])(keys?|locks?|rls)([/._-]|$)'
 ISOLATION_RE='(^|[/._-])isolation([/._-]|$)'
 
 while IFS= read -r path; do
   [[ -z "$path" ]] && continue
-  lower=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
+  # Split camelCase (e.g. keyStore -> key_Store) then lowercase for word-boundary checks.
+  norm=$(printf '%s' "$path" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]')
 
   if matches_extra "$path" "${HIGH_RISK_GLOBS:-}"; then
     echo high
@@ -51,13 +55,13 @@ while IFS= read -r path; do
       echo high
       exit 0 ;;
   esac
-  if [[ "$lower" =~ $ISOLATION_RE ]]; then
+  if [[ "$norm" =~ $ISOLATION_RE ]]; then
     echo high
     exit 0
   fi
 
   # Light: documentation, markdown, tests, benchmarks (checked before broad
-  # word patterns so ordinary unit tests stay light).
+  # stems so ordinary unit tests stay light).
   case "$path" in
     *.md | docs/* | */docs/* | \
     test/* | tests/* | */test/* | */tests/* | \
@@ -85,7 +89,7 @@ while IFS= read -r path; do
       exit 0 ;;
   esac
 
-  if [[ "$lower" =~ $HIGH_WORD_RE ]]; then
+  if [[ "$norm" =~ $HIGH_STEM_RE ]] || [[ "$norm" =~ $HIGH_WORD_RE ]]; then
     echo high
     exit 0
   fi

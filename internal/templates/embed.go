@@ -18,6 +18,7 @@ type WorkflowData struct {
 // LaunchDaemonData configures a macOS LaunchDaemon plist for a headless runner.
 type LaunchDaemonData struct {
 	Repo       string
+	RunnerName string
 	Label      string
 	UserName   string
 	HomeDir    string

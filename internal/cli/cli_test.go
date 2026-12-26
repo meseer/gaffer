@@ -71,21 +71,45 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 		}
 	}
 
-	// Modify review.yml and ensure re-running enable without --force skips it and prints AGENTS.md guidance.
+	// Modify review.yml, AGENTS.md, CLAUDE.md, and gaffer.yml.
+	// Re-running with --force updates workflows ONLY and never overwrites repo-owned agent rules or gaffer.yml (F10).
 	reviewPath := filepath.Join(dir, ".github/workflows/review.yml")
-	if err := os.WriteFile(reviewPath, []byte("custom\n"), 0o644); err != nil {
-		t.Fatal(err)
+	agentsPath := filepath.Join(dir, "AGENTS.md")
+	claudePath := filepath.Join(dir, "CLAUDE.md")
+	cfgPath := filepath.Join(dir, ".github/gaffer.yml")
+	for p, body := range map[string]string{
+		reviewPath: "custom\n",
+		agentsPath: "# My custom AGENTS\n",
+		claudePath: "# My custom CLAUDE\n",
+		cfgPath:    "review:\n  high_risk:\n    - custom.ts\n",
+	} {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	out.Reset()
-	if err := app.Run(context.Background(), []string{"enable", "--dir", dir, "review"}); err != nil {
-		t.Fatalf("second enable failed: %v", err)
+	if err := app.Run(context.Background(), []string{"enable", "--dir", dir, "--ref", "v1", "--with-config", "--force", "review"}); err != nil {
+		t.Fatalf("force enable failed: %v", err)
 	}
-	got, _ := os.ReadFile(reviewPath)
-	if string(got) != "custom\n" {
-		t.Fatalf("enable overwrote custom review.yml without --force")
+	gotReview, _ := os.ReadFile(reviewPath)
+	if !strings.Contains(string(gotReview), "@v1") {
+		t.Fatalf("expected --force to update review.yml to @v1, got:\n%s", string(gotReview))
+	}
+	for p, want := range map[string]string{
+		agentsPath: "# My custom AGENTS\n",
+		claudePath: "# My custom CLAUDE\n",
+		cfgPath:    "review:\n  high_risk:\n    - custom.ts\n",
+	} {
+		got, _ := os.ReadFile(p)
+		if string(got) != want {
+			t.Fatalf("F10: --force overwrote %s: got %q, want %q", p, string(got), want)
+		}
 	}
 	if !strings.Contains(out.String(), "Make sure AGENTS.md includes:") {
 		t.Errorf("S3: expected AGENTS.md guidance snippet, got:\n%s", out.String())
+	}
+	if strings.Contains(out.String(), "AGENTS.md (already exists; pass --force") {
+		t.Errorf("F10: optional files should not suggest --force:\n%s", out.String())
 	}
 }
 

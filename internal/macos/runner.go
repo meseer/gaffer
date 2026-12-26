@@ -113,12 +113,12 @@ func RunnerLabel(repoName string) string {
 	return PlistPrefix + repoName
 }
 
-func RunnerLabels(repoName string, arch string) []string {
+func RunnerLabels(runnerName string, arch string) []string {
 	archLabel := "ARM64"
 	if arch == "amd64" {
 		archLabel = "X64"
 	}
-	return []string{"self-hosted", "macOS", archLabel, repoName + "-ci"}
+	return []string{"self-hosted", "macOS", archLabel, runnerName}
 }
 
 func (m Manager) HomeDir(ctx context.Context, user string) (string, error) {
@@ -238,10 +238,18 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	cachedTarball := filepath.Join(cacheDir, asset.Name)
 	label := RunnerLabel(repoName)
 	plistPath := filepath.Join(m.daemonsDir(), label+".plist")
-	labels := RunnerLabels(repoName, m.Arch)
+	labels := RunnerLabels(runnerName, m.Arch)
+
+	// Guard against two different owners sharing the same repo name on one Mac.
+	if existingPlist, err := os.ReadFile(plistPath); err == nil {
+		if match := plistRepoRe.FindSubmatch(existingPlist); len(match) == 2 && string(match[1]) != opts.Repo {
+			return fmt.Errorf("LaunchDaemon %s already belongs to %s, not %s", label, string(match[1]), opts.Repo)
+		}
+	}
 
 	plistContent, err := templates.Render("launchdaemon.plist.tmpl", templates.LaunchDaemonData{
 		Repo:       opts.Repo,
+		RunnerName: runnerName,
 		Label:      label,
 		UserName:   ciUser,
 		HomeDir:    ciHome,
@@ -452,6 +460,7 @@ func (m Manager) bootoutAndWait(ctx context.Context, label string) error {
 }
 
 var plistRepoRe = regexp.MustCompile(`<!--\s*gaffer-repo:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*-->`)
+var plistRunnerRe = regexp.MustCompile(`<!--\s*gaffer-runner:\s*([A-Za-z0-9_.-]+)\s*-->`)
 var plistWorkDirRe = regexp.MustCompile(`<key>WorkingDirectory</key>\s*<string>([^<]+)</string>`)
 
 // List discovers all gaffer-managed LaunchDaemons and enriches them with GitHub status.
@@ -476,6 +485,9 @@ func (m Manager) List(ctx context.Context) ([]ManagedRunner, error) {
 		}
 		if match := plistRepoRe.FindSubmatch(raw); len(match) == 2 {
 			item.Repo = string(match[1])
+		}
+		if match := plistRunnerRe.FindSubmatch(raw); len(match) == 2 {
+			item.RunnerName = string(match[1])
 		}
 		if match := plistWorkDirRe.FindSubmatch(raw); len(match) == 2 {
 			item.RunnerDir = string(match[1])
@@ -532,6 +544,11 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 		return fmt.Errorf("refusing to remove %s: plist belongs to %s, not %s", label, found, opts.Repo)
 	}
 
+	runnerName := repoName + "-ci"
+	if rm := plistRunnerRe.FindSubmatch(plistRaw); len(rm) == 2 {
+		runnerName = string(rm[1])
+	}
+
 	ciHome, err := m.HomeDir(ctx, ciUser)
 	if err != nil {
 		return err
@@ -543,49 +560,58 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 	}
 
 	if opts.DryRun {
-		fmt.Fprintf(out, "[dry-run] Would unload %s, remove %s, unregister from %s, clean REVIEW_RUNNER if matching, and delete %s\n",
-			label, plistPath, opts.Repo, runnerDir)
+		fmt.Fprintf(out, "[dry-run] Would unload %s, unregister from %s, clean REVIEW_RUNNER if matching, delete %s, and remove %s\n",
+			label, opts.Repo, runnerDir, plistPath)
 		return nil
 	}
 
+	// Step 1: Unload LaunchDaemon (safe to repeat if already unloaded).
 	fmt.Fprintf(out, "-> Unloading LaunchDaemon %s...\n", label)
 	if err := m.bootoutAndWait(ctx, label); err != nil {
 		return err
 	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-f", plistPath); err != nil {
-		return fmt.Errorf("remove plist %s: %w", plistPath, err)
+
+	// Step 2: Unregister in GitHub if .runner still exists (safe to repeat if already unregistered).
+	hasRunnerConfig := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
+		"sudo", "-u", ciUser, "test", "-f", filepath.Join(runnerDir, ".runner")) == nil
+	if hasRunnerConfig {
+		fmt.Fprintf(out, "-> Unregistering runner from %s...\n", opts.Repo)
+		token, err := m.GH.RemoveToken(ctx, opts.Repo)
+		if err != nil {
+			return fmt.Errorf("fetch remove token for %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
+		}
+		if err := m.Exec.Run(ctx, executil.RunOptions{},
+			"sudo", "-u", ciUser, "env", "HOME="+ciHome, "REMOVE_TOKEN="+token,
+			"sh", "-c", `cd "$1" && ./config.sh remove --token "$REMOVE_TOKEN"`, "_",
+			runnerDir,
+		); err != nil {
+			return fmt.Errorf("unregister runner %s in GitHub (re-run `gaffer runner remove %s` once fixed): %w", label, opts.Repo, err)
+		}
 	}
 
-	fmt.Fprintf(out, "-> Unregistering runner from %s...\n", opts.Repo)
-	token, err := m.GH.RemoveToken(ctx, opts.Repo)
+	// Step 3: Delete REVIEW_RUNNER if it still holds the labels `add` wrote for this runner.
+	vars, err := m.GH.Variables(ctx, opts.Repo)
 	if err != nil {
-		return fmt.Errorf("fetch remove token for %s (LaunchDaemon unloaded, runner directory preserved at %s): %w", opts.Repo, runnerDir, err)
+		return fmt.Errorf("read repository variables on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{},
-		"sudo", "-u", ciUser, "env", "HOME="+ciHome, "REMOVE_TOKEN="+token,
-		"sh", "-c", `cd "$1" && ./config.sh remove --token "$REMOVE_TOKEN"`, "_",
-		runnerDir,
-	); err != nil {
-		return fmt.Errorf("unregister runner %s in GitHub (runner directory preserved at %s): %w", label, runnerDir, err)
-	}
-
-	// Delete REVIEW_RUNNER only if it still holds the labels `add` wrote for this runner.
-	if vars, err := m.GH.Variables(ctx, opts.Repo); err == nil {
-		if current, exists := vars["REVIEW_RUNNER"]; exists {
-			armJSON, _ := json.Marshal(RunnerLabels(repoName, "arm64"))
-			x64JSON, _ := json.Marshal(RunnerLabels(repoName, "amd64"))
-			if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
-				fmt.Fprintf(out, "-> Deleting REVIEW_RUNNER variable on %s...\n", opts.Repo)
-				if err := m.GH.DeleteVariable(ctx, opts.Repo, "REVIEW_RUNNER"); err != nil {
-					return fmt.Errorf("runner unregistered, but deleting REVIEW_RUNNER failed: %w", err)
-				}
+	if current, exists := vars["REVIEW_RUNNER"]; exists {
+		armJSON, _ := json.Marshal(RunnerLabels(runnerName, "arm64"))
+		x64JSON, _ := json.Marshal(RunnerLabels(runnerName, "amd64"))
+		if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
+			fmt.Fprintf(out, "-> Deleting REVIEW_RUNNER variable on %s...\n", opts.Repo)
+			if err := m.GH.DeleteVariable(ctx, opts.Repo, "REVIEW_RUNNER"); err != nil {
+				return fmt.Errorf("delete REVIEW_RUNNER on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 			}
 		}
 	}
 
+	// Step 4: Remove runner directory, then delete the plist LAST so failed earlier steps stay repeatable.
 	fmt.Fprintf(out, "-> Removing %s...\n", runnerDir)
 	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-rf", runnerDir); err != nil {
 		return err
+	}
+	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-f", plistPath); err != nil {
+		return fmt.Errorf("remove plist %s: %w", plistPath, err)
 	}
 	fmt.Fprintf(out, "✓ Removed runner %s\n", label)
 	return nil
