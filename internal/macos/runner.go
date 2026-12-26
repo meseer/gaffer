@@ -39,6 +39,8 @@ type AddOptions struct {
 	DryRun          bool
 	Out             io.Writer
 	HTTPClient      *http.Client
+	OnlineTimeout   time.Duration
+	PollInterval    time.Duration
 }
 
 // RemoveOptions configures cleanly removing a gaffer-managed runner.
@@ -49,7 +51,7 @@ type RemoveOptions struct {
 	Out    io.Writer
 }
 
-// PruneOptions configures pruning stale runner work/diag artifacts.
+// PruneOptions configures pruning stale runner diag logs.
 type PruneOptions struct {
 	CIUser string
 	Days   int
@@ -158,7 +160,6 @@ func extractAssetSHA(body string, asset gh.ReleaseAsset) string {
 		return strings.ToLower(m[1])
 	}
 	re2 := regexp.MustCompile(`(?is)<!--\s*BEGIN SHA[^>]*-->\s*([0-9a-f]{64})\s*<!--\s*END SHA`)
-	// Only use block fallback if asset name appears near it.
 	if idx := strings.Index(body, asset.Name); idx >= 0 {
 		window := body[max(0, idx-200):min(len(body), idx+200)]
 		if m := re2.FindStringSubmatch(window); len(m) == 2 {
@@ -256,75 +257,83 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	}
 
 	if opts.DryRun {
-		fmt.Fprintf(out, "[dry-run] Repository:      %s (private=%v)\n", opts.Repo, repoInfo.Private)
-		fmt.Fprintf(out, "[dry-run] Runner release:  %s (%s, sha256=%s...)\n", rel.TagName, asset.Name, expectedSHA[:12])
-		fmt.Fprintf(out, "[dry-run] Runner dir:      %s (owner=%s)\n", runnerDir, ciUser)
-		fmt.Fprintf(out, "[dry-run] Runner labels:   %s\n", strings.Join(labels, ","))
-		fmt.Fprintf(out, "[dry-run] LaunchDaemon:    %s\n", plistPath)
-		fmt.Fprintf(out, "[dry-run] Set REVIEW_RUNNER: %v\n", setReviewRunner)
+		fmt.Fprintf(out, "[dry-run] Repository:        %s (private=%v)\n", opts.Repo, repoInfo.Private)
+		fmt.Fprintf(out, "[dry-run] Runner release:    %s (%s, sha256=%s...)\n", rel.TagName, asset.Name, expectedSHA[:12])
+		fmt.Fprintf(out, "[dry-run] Runner dir:        %s (owner=%s)\n", runnerDir, ciUser)
+		fmt.Fprintf(out, "[dry-run] Runner labels:     %s\n", strings.Join(labels, ","))
+		fmt.Fprintf(out, "[dry-run] LaunchDaemon:      %s\n", plistPath)
+		fmt.Fprintf(out, "[dry-run] Set REVIEW_RUNNER: %v (after runner is online)\n", setReviewRunner)
 		fmt.Fprintf(out, "\n--- %s ---\n%s", plistPath, plistContent)
 		return nil
 	}
 
-	// 3. Mint short-lived registration token as the current user.
-	fmt.Fprintf(out, "-> Minting registration token for %s...\n", opts.Repo)
-	token, err := m.GH.RegistrationToken(ctx, opts.Repo)
-	if err != nil {
-		return fmt.Errorf("mint registration token: %w", err)
-	}
+	// 3. Check whether this runner directory is already configured (idempotent re-run after partial failure).
+	alreadyConfigured := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
+		"sudo", "-u", ciUser, "test", "-f", filepath.Join(runnerDir, ".runner")) == nil
 
-	// 4. Download & verify tarball if not already cached under ci's cache dir.
-	needDownload := true
-	if err := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "-u", ciUser, "test", "-f", cachedTarball); err == nil {
-		if shaOut, err := m.Exec.Output(ctx, "sudo", "-u", ciUser, "shasum", "-a", "256", cachedTarball); err == nil {
-			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(shaOut)), expectedSHA) {
-				needDownload = false
-				fmt.Fprintf(out, "-> Reusing cached %s (SHA-256 verified)\n", asset.Name)
+	if alreadyConfigured {
+		fmt.Fprintf(out, "-> Existing runner config found at %s/.runner; skipping unpack and config.sh\n", runnerDir)
+		fmt.Fprintf(out, "   (run `gaffer runner remove %s` first if you need a clean reinstall)\n", opts.Repo)
+	} else {
+		// 4. Mint short-lived registration token as the current user.
+		fmt.Fprintf(out, "-> Minting registration token for %s...\n", opts.Repo)
+		token, err := m.GH.RegistrationToken(ctx, opts.Repo)
+		if err != nil {
+			return fmt.Errorf("mint registration token: %w", err)
+		}
+
+		// 5. Download & verify tarball if not already cached under ci's cache dir.
+		needDownload := true
+		if err := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "-u", ciUser, "test", "-f", cachedTarball); err == nil {
+			if shaOut, err := m.Exec.Output(ctx, "sudo", "-u", ciUser, "shasum", "-a", "256", cachedTarball); err == nil {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(shaOut)), expectedSHA) {
+					needDownload = false
+					fmt.Fprintf(out, "-> Reusing cached %s (SHA-256 verified)\n", asset.Name)
+				}
 			}
 		}
-	}
 
-	var tempTarball string
-	if needDownload {
-		fmt.Fprintf(out, "-> Downloading %s (%s)...\n", asset.Name, rel.TagName)
-		tempTarball, err = downloadAndVerify(ctx, opts.HTTPClient, asset.BrowserDownloadURL, expectedSHA)
-		if err != nil {
+		if needDownload {
+			fmt.Fprintf(out, "-> Downloading %s (%s)...\n", asset.Name, rel.TagName)
+			tempTarball, err := downloadAndVerify(ctx, opts.HTTPClient, asset.BrowserDownloadURL, expectedSHA)
+			if err != nil {
+				return err
+			}
+			defer os.Remove(tempTarball)
+			if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "mkdir", "-p", cacheDir); err != nil {
+				return err
+			}
+			if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "install", "-o", ciUser, "-m", "0644", tempTarball, cachedTarball); err != nil {
+				return err
+			}
+		}
+
+		// 6. Unpack runner into /Users/ci/runners/<repo>.
+		fmt.Fprintf(out, "-> Preparing %s as user %s...\n", runnerDir, ciUser)
+		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "mkdir", "-p", runnerDir); err != nil {
 			return err
 		}
-		defer os.Remove(tempTarball)
-		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "mkdir", "-p", cacheDir); err != nil {
-			return err
+		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "tar", "-xzf", cachedTarball, "-C", runnerDir); err != nil {
+			return fmt.Errorf("extract runner tarball: %w", err)
 		}
-		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "install", "-o", ciUser, "-m", "0644", tempTarball, cachedTarball); err != nil {
-			return err
+
+		// 7. Register runner as ci (token passed via env, never interpolated in shell).
+		fmt.Fprintf(out, "-> Registering runner %q (%s)...\n", runnerName, strings.Join(labels, ","))
+		if err := m.Exec.Run(ctx, executil.RunOptions{},
+			"sudo", "-u", ciUser, "env", "HOME="+ciHome, "RUNNER_TOKEN="+token,
+			"sh", "-c", `cd "$1" && shift && ./config.sh --token "$RUNNER_TOKEN" "$@"`, "_",
+			runnerDir,
+			"--url", "https://github.com/"+opts.Repo,
+			"--name", runnerName,
+			"--labels", strings.Join(labels, ","),
+			"--unattended",
+			"--replace",
+		); err != nil {
+			return fmt.Errorf("configure runner: %w", err)
 		}
 	}
 
-	// 5. Unpack runner into /Users/ci/runners/<repo>.
-	fmt.Fprintf(out, "-> Preparing %s as user %s...\n", runnerDir, ciUser)
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "mkdir", "-p", runnerDir); err != nil {
-		return err
-	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "tar", "-xzf", cachedTarball, "-C", runnerDir); err != nil {
-		return fmt.Errorf("extract runner tarball: %w", err)
-	}
-
-	// 6. Register runner as ci (token passed via env, never interpolated in shell).
-	fmt.Fprintf(out, "-> Registering runner %q (%s)...\n", runnerName, strings.Join(labels, ","))
-	if err := m.Exec.Run(ctx, executil.RunOptions{},
-		"sudo", "-u", ciUser, "env", "HOME="+ciHome, "RUNNER_TOKEN="+token,
-		"sh", "-c", `cd "$1" && shift && ./config.sh --token "$RUNNER_TOKEN" "$@"`, "_",
-		runnerDir,
-		"--url", "https://github.com/"+opts.Repo,
-		"--name", runnerName,
-		"--labels", strings.Join(labels, ","),
-		"--unattended",
-		"--replace",
-	); err != nil {
-		return fmt.Errorf("configure runner: %w", err)
-	}
-
-	// 7. AFTER config.sh: copy .path (and .env if present) from source runner, or write default .path.
+	// 8. AFTER config.sh: copy .path (and .env if present) from source runner, or write default .path.
 	// Also copy bin/runsvc.sh -> runsvc.sh (runsvc.sh reads .path; run.sh ignores it).
 	fmt.Fprintf(out, "-> Configuring .path and runsvc.sh...\n")
 	srcPath := filepath.Join(sourceRunner, ".path")
@@ -352,7 +361,7 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		return fmt.Errorf("install runsvc.sh: %w", err)
 	}
 
-	// 8. Install LaunchDaemon plist and bootstrap it.
+	// 9. Install LaunchDaemon plist, wait for any prior instance to bootout, and bootstrap it.
 	fmt.Fprintf(out, "-> Installing LaunchDaemon %s...\n", plistPath)
 	tmpPlist, err := os.CreateTemp("", "gaffer-plist-*.plist")
 	if err != nil {
@@ -369,37 +378,77 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", tmpPlistPath, plistPath); err != nil {
 		return fmt.Errorf("install LaunchDaemon plist: %w", err)
 	}
-	// Bootout any previous instance (ignore errors if not loaded).
-	_ = m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "launchctl", "bootout", "system/"+label)
+	if err := m.bootoutAndWait(ctx, label); err != nil {
+		return err
+	}
 	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "launchctl", "bootstrap", "system", plistPath); err != nil {
 		return fmt.Errorf("bootstrap LaunchDaemon %s: %w", label, err)
 	}
 
-	// 9. Optionally set REVIEW_RUNNER variable so Prepare & Verdict run free on this Mac.
+	// 10. Wait for runner to come online in GitHub BEFORE setting REVIEW_RUNNER.
+	timeout := opts.OnlineTimeout
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	interval := opts.PollInterval
+	if interval <= 0 {
+		interval = 2 * time.Second
+	}
+	fmt.Fprintf(out, "-> Waiting for %s to come online...\n", runnerName)
+	deadline := time.Now().Add(timeout)
+	online := false
+	for {
+		if runners, err := m.GH.Runners(ctx, opts.Repo); err == nil {
+			for _, r := range runners {
+				if r.Name == runnerName && r.Status == "online" {
+					online = true
+					break
+				}
+			}
+		}
+		if online || !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(interval)
+	}
+	if !online {
+		return fmt.Errorf(
+			"runner %q did not come online within %s; REVIEW_RUNNER was not changed.\n"+
+				"Check logs at %s and %s",
+			runnerName, timeout,
+			filepath.Join(runnerDir, "stdout.log"),
+			filepath.Join(runnerDir, "stderr.log"),
+		)
+	}
+
+	// 11. Runner is online: set REVIEW_RUNNER if requested.
 	if setReviewRunner {
 		labelsJSON, _ := json.Marshal(labels)
 		fmt.Fprintf(out, "-> Setting repo variable REVIEW_RUNNER=%s...\n", string(labelsJSON))
 		if err := m.GH.SetVariable(ctx, opts.Repo, "REVIEW_RUNNER", string(labelsJSON)); err != nil {
-			fmt.Fprintf(out, "   warning: could not set REVIEW_RUNNER: %v\n", err)
+			return fmt.Errorf("runner is online, but setting REVIEW_RUNNER failed: %w", err)
 		}
 	}
 
-	// 10. Wait briefly for runner to report online in GitHub.
-	fmt.Fprintf(out, "-> Waiting for %s to come online...\n", runnerName)
-	deadline := time.Now().Add(15 * time.Second)
-	for time.Now().Before(deadline) {
-		if runners, err := m.GH.Runners(ctx, opts.Repo); err == nil {
-			for _, r := range runners {
-				if r.Name == runnerName && r.Status == "online" {
-					fmt.Fprintf(out, "✓ Runner %q is online for %s!\n", runnerName, opts.Repo)
-					return nil
-				}
-			}
-		}
-		time.Sleep(2 * time.Second)
-	}
-	fmt.Fprintf(out, "Runner installed and bootstrapped; check status with `gaffer runner list`.\n")
+	fmt.Fprintf(out, "✓ Runner %q is online for %s!\n", runnerName, opts.Repo)
 	return nil
+}
+
+func (m Manager) bootoutAndWait(ctx context.Context, label string) error {
+	if _, err := m.Exec.Output(ctx, "launchctl", "print", "system/"+label); err != nil {
+		return nil // Not currently loaded.
+	}
+	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "launchctl", "bootout", "system/"+label); err != nil {
+		return fmt.Errorf("unload LaunchDaemon %s: %w", label, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := m.Exec.Output(ctx, "launchctl", "print", "system/"+label); err != nil {
+			return nil
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	return fmt.Errorf("LaunchDaemon %s did not finish unloading within 5s", label)
 }
 
 var plistRepoRe = regexp.MustCompile(`<!--\s*gaffer-repo:\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\s*-->`)
@@ -425,11 +474,11 @@ func (m Manager) List(ctx context.Context) ([]ManagedRunner, error) {
 			PlistPath:  path,
 			RunnerName: repoName + "-ci",
 		}
-		if m := plistRepoRe.FindSubmatch(raw); len(m) == 2 {
-			item.Repo = string(m[1])
+		if match := plistRepoRe.FindSubmatch(raw); len(match) == 2 {
+			item.Repo = string(match[1])
 		}
-		if m := plistWorkDirRe.FindSubmatch(raw); len(m) == 2 {
-			item.RunnerDir = string(m[1])
+		if match := plistWorkDirRe.FindSubmatch(raw); len(match) == 2 {
+			item.RunnerDir = string(match[1])
 		}
 		if _, err := m.Exec.Output(ctx, "launchctl", "print", "system/"+label); err == nil {
 			item.DaemonUp = true
@@ -450,7 +499,8 @@ func (m Manager) List(ctx context.Context) ([]ManagedRunner, error) {
 	return out, nil
 }
 
-// Remove cleanly unloads the LaunchDaemon, unregisters the runner in GitHub, and deletes its directory.
+// Remove cleanly unloads the LaunchDaemon, unregisters the runner in GitHub,
+// removes REVIEW_RUNNER if it still points at this runner, and deletes its directory.
 func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 	out := opts.Out
 	if out == nil {
@@ -464,32 +514,73 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 	if ciUser == "" {
 		ciUser = DefaultCIUser
 	}
+	label := RunnerLabel(repoName)
+	plistPath := filepath.Join(m.daemonsDir(), label+".plist")
+
+	// Safety guard (F2): require the LaunchDaemon plist to exist and its gaffer-repo
+	// marker to match opts.Repo exactly BEFORE running anything with sudo.
+	plistRaw, err := os.ReadFile(plistPath)
+	if err != nil {
+		return fmt.Errorf("no gaffer-managed runner plist found at %s for %s: %w", plistPath, opts.Repo, err)
+	}
+	match := plistRepoRe.FindSubmatch(plistRaw)
+	if len(match) != 2 || string(match[1]) != opts.Repo {
+		found := "<missing>"
+		if len(match) == 2 {
+			found = string(match[1])
+		}
+		return fmt.Errorf("refusing to remove %s: plist belongs to %s, not %s", label, found, opts.Repo)
+	}
+
 	ciHome, err := m.HomeDir(ctx, ciUser)
 	if err != nil {
 		return err
 	}
-	runnerDir := filepath.Join(ciHome, "runners", repoName)
-	label := RunnerLabel(repoName)
-	plistPath := filepath.Join(m.daemonsDir(), label+".plist")
+	runnersParent := filepath.Clean(filepath.Join(ciHome, "runners"))
+	runnerDir := filepath.Clean(filepath.Join(runnersParent, repoName))
+	if filepath.Dir(runnerDir) != runnersParent || filepath.Base(runnerDir) != repoName {
+		return fmt.Errorf("refusing unsafe runner directory %q (parent must be %q)", runnerDir, runnersParent)
+	}
 
 	if opts.DryRun {
-		fmt.Fprintf(out, "[dry-run] Would unload %s, remove %s, unregister from %s, and delete %s\n", label, plistPath, opts.Repo, runnerDir)
+		fmt.Fprintf(out, "[dry-run] Would unload %s, remove %s, unregister from %s, clean REVIEW_RUNNER if matching, and delete %s\n",
+			label, plistPath, opts.Repo, runnerDir)
 		return nil
 	}
 
 	fmt.Fprintf(out, "-> Unloading LaunchDaemon %s...\n", label)
-	_ = m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "launchctl", "bootout", "system/"+label)
-	_ = m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-f", plistPath)
+	if err := m.bootoutAndWait(ctx, label); err != nil {
+		return err
+	}
+	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-f", plistPath); err != nil {
+		return fmt.Errorf("remove plist %s: %w", plistPath, err)
+	}
 
 	fmt.Fprintf(out, "-> Unregistering runner from %s...\n", opts.Repo)
-	if token, err := m.GH.RemoveToken(ctx, opts.Repo); err == nil {
-		_ = m.Exec.Run(ctx, executil.RunOptions{},
-			"sudo", "-u", ciUser, "env", "HOME="+ciHome, "REMOVE_TOKEN="+token,
-			"sh", "-c", `cd "$1" && ./config.sh remove --token "$REMOVE_TOKEN"`, "_",
-			runnerDir,
-		)
-	} else {
-		fmt.Fprintf(out, "   warning: could not fetch remove token (%v); deleting local directory anyway\n", err)
+	token, err := m.GH.RemoveToken(ctx, opts.Repo)
+	if err != nil {
+		return fmt.Errorf("fetch remove token for %s (LaunchDaemon unloaded, runner directory preserved at %s): %w", opts.Repo, runnerDir, err)
+	}
+	if err := m.Exec.Run(ctx, executil.RunOptions{},
+		"sudo", "-u", ciUser, "env", "HOME="+ciHome, "REMOVE_TOKEN="+token,
+		"sh", "-c", `cd "$1" && ./config.sh remove --token "$REMOVE_TOKEN"`, "_",
+		runnerDir,
+	); err != nil {
+		return fmt.Errorf("unregister runner %s in GitHub (runner directory preserved at %s): %w", label, runnerDir, err)
+	}
+
+	// Delete REVIEW_RUNNER only if it still holds the labels `add` wrote for this runner.
+	if vars, err := m.GH.Variables(ctx, opts.Repo); err == nil {
+		if current, exists := vars["REVIEW_RUNNER"]; exists {
+			armJSON, _ := json.Marshal(RunnerLabels(repoName, "arm64"))
+			x64JSON, _ := json.Marshal(RunnerLabels(repoName, "amd64"))
+			if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
+				fmt.Fprintf(out, "-> Deleting REVIEW_RUNNER variable on %s...\n", opts.Repo)
+				if err := m.GH.DeleteVariable(ctx, opts.Repo, "REVIEW_RUNNER"); err != nil {
+					return fmt.Errorf("runner unregistered, but deleting REVIEW_RUNNER failed: %w", err)
+				}
+			}
+		}
 	}
 
 	fmt.Fprintf(out, "-> Removing %s...\n", runnerDir)
@@ -500,7 +591,7 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 	return nil
 }
 
-// Prune removes old _diag logs and temporary _update/_temp artifacts across /Users/ci/runners/*.
+// Prune removes old _diag logs across /Users/ci/runners/* without touching active job temp dirs.
 func (m Manager) Prune(ctx context.Context, opts PruneOptions) error {
 	out := opts.Out
 	if out == nil {
@@ -520,7 +611,7 @@ func (m Manager) Prune(ctx context.Context, opts PruneOptions) error {
 	}
 	runnersRoot := filepath.Join(ciHome, "runners")
 	if opts.DryRun {
-		fmt.Fprintf(out, "[dry-run] Would prune _diag logs older than %d days and _work/_temp/_update under %s/*\n", days, runnersRoot)
+		fmt.Fprintf(out, "[dry-run] Would prune _diag logs older than %d days under %s/*\n", days, runnersRoot)
 		return nil
 	}
 	script := fmt.Sprintf(`
@@ -528,17 +619,14 @@ set -eu
 root="$1"
 [ -d "$root" ] || exit 0
 for dir in "$root"/*; do
-  [ -d "$dir" ] || continue
-  if [ -d "$dir/_diag" ]; then
-    find "$dir/_diag" -type f -mtime +%d -delete 2>/dev/null || true
-  fi
-  rm -rf "$dir/_work/_temp"/* "$dir/_work/_update" "$dir/_work/_update.sh" 2>/dev/null || true
+  [ -d "$dir/_diag" ] || continue
+  find "$dir/_diag" -type f -mtime +%d -delete 2>/dev/null || true
 done
 `, days)
 	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "sh", "-c", script, "_", runnersRoot); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "✓ Pruned _diag (>%dd) and temp artifacts under %s\n", days, runnersRoot)
+	fmt.Fprintf(out, "✓ Pruned _diag logs older than %dd under %s\n", days, runnersRoot)
 	return nil
 }
 

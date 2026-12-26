@@ -73,6 +73,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("<key>ACTIONS_RUNNER_SVC</key><string>1</string>", text)
         self.assertLess(text.index("./config.sh"), text.index("cp /Users/ci/actions-runner/.path"))
 
+    def test_prepare_exports_head_before_config_validation(self):
+        """F8: Prepare must export head before parsing .github/gaffer.yml so errors report on commit status."""
+        text = read("actions/review-prepare/action.yml")
+        self.assertLess(text.index('echo "head=$pr_head"'), text.index("modules/review/config.py"))
+
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):

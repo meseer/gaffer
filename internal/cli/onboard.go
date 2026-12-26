@@ -23,13 +23,24 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
 	yes := fs.Bool("yes", false, "Accept default answers without prompting")
 	dryRun := fs.Bool("dry-run", false, "Preview all actions without changing files or system state")
-	if err := fs.Parse(args); err != nil {
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
 	}
 
-	repo, err := a.resolveRepo(ctx, fs.Args())
+	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if err != nil {
 		return err
+	}
+
+	// F3: when writing workflows into --dir, ensure --dir's git origin agrees with the target repo.
+	client := gh.Client{Exec: a.Exec}
+	if !*skipWorkflows && len(fs.Args()) == 1 {
+		if dirRepo, err := client.DetectRepoFromGit(ctx, *dir); err == nil && !strings.EqualFold(dirRepo, repo) {
+			return fmt.Errorf(
+				"directory %q points to %s, not %s (pass --dir <matching checkout> or --skip-workflows)",
+				*dir, dirRepo, repo,
+			)
+		}
 	}
 
 	reader := bufio.NewReader(a.In)
@@ -43,8 +54,8 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 		fmt.Fprintf(a.Out, "%s %s ", prompt, hint)
 		line, err := reader.ReadString('\n')
-		if err != nil {
-			return defaultYes
+		if err != nil && line == "" {
+			return false
 		}
 		ans := strings.TrimSpace(strings.ToLower(line))
 		if ans == "" {
@@ -74,7 +85,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 
 	if !*skipRunner {
 		if confirm("2. Register headless macOS LaunchDaemon runner under "+*ciUser+"?", true) {
-			mgr := macos.NewManager(a.Exec)
+			mgr := a.newManager()
 			if err := mgr.Add(ctx, macos.AddOptions{
 				Repo:        repo,
 				CIUser:      *ciUser,
@@ -89,7 +100,6 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	}
 
 	// Check optional CLAUDE_CODE_OAUTH_TOKEN secret.
-	client := gh.Client{Exec: a.Exec}
 	if secrets, err := client.SecretNames(ctx, repo); err == nil {
 		if !secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
 			fmt.Fprintf(a.Out, "3. CLAUDE_CODE_OAUTH_TOKEN is not set on %s.\n", repo)
@@ -100,6 +110,10 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 	}
 
+	if *dryRun {
+		return nil
+	}
+
 	fmt.Fprintln(a.Out, "=== Running doctor check ===")
-	return a.runDoctor(ctx, []string{"--ci-user", *ciUser, repo})
+	return a.runDoctor(ctx, []string{"--dir", *dir, "--ci-user", *ciUser, repo})
 }

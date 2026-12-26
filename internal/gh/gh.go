@@ -49,16 +49,22 @@ type Release struct {
 	Assets  []ReleaseAsset `json:"assets"`
 }
 
-var repoRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
+var segmentRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
 
-// ValidateRepo ensures `owner/repo` has no path traversal or shell metacharacters.
+// ValidateRepo ensures `owner/repo` is well-formed and safe as a path segment (no `.` or `..`).
 func ValidateRepo(repo string) (string, string, error) {
 	repo = strings.TrimSpace(repo)
-	if !repoRe.MatchString(repo) {
+	parts := strings.Split(repo, "/")
+	if len(parts) != 2 {
 		return "", "", fmt.Errorf("invalid repository %q (expected owner/repo)", repo)
 	}
-	parts := strings.SplitN(repo, "/", 2)
-	return parts[0], parts[1], nil
+	owner, name := parts[0], parts[1]
+	for _, seg := range []string{owner, name} {
+		if seg == "" || seg == "." || seg == ".." || strings.Contains(seg, "..") || !segmentRe.MatchString(seg) {
+			return "", "", fmt.Errorf("invalid repository %q (expected owner/repo)", repo)
+		}
+	}
+	return owner, name, nil
 }
 
 // DetectRepoFromGit parses `origin` remote URL in dir to `owner/repo`.
@@ -77,6 +83,9 @@ func ParseRemoteURL(raw string) (string, error) {
 	m := remoteRe.FindStringSubmatch(strings.TrimSpace(raw))
 	if len(m) != 2 {
 		return "", fmt.Errorf("could not parse GitHub owner/repo from remote %q", raw)
+	}
+	if _, _, err := ValidateRepo(m[1]); err != nil {
+		return "", err
 	}
 	return m[1], nil
 }
@@ -165,6 +174,13 @@ func (c Client) SetVariable(ctx context.Context, repo, name, value string) error
 		return err
 	}
 	return c.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard}, "gh", "variable", "set", name, "--repo", repo, "--body", value)
+}
+
+func (c Client) DeleteVariable(ctx context.Context, repo, name string) error {
+	if _, _, err := ValidateRepo(repo); err != nil {
+		return err
+	}
+	return c.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard}, "gh", "variable", "delete", name, "--repo", repo)
 }
 
 func (c Client) Variables(ctx context.Context, repo string) (map[string]string, error) {

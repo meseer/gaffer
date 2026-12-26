@@ -4,20 +4,14 @@ A zero-dependency Go CLI for onboarding repositories to `meseer/gaffer`, managin
 
 ## Install
 
-### From a local checkout (immediate)
+### From a local checkout
 
 ```bash
 cd /Users/mykhailo/projects/gaffer
 go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 ```
 
-### Via Homebrew (once `v1.0.0` is tagged, or `--HEAD`)
-
-```bash
-brew install --HEAD https://raw.githubusercontent.com/meseer/gaffer/main/Formula/gaffer.rb
-# Or from a Homebrew tap:
-# brew install meseer/tap/gaffer
-```
+Prebuilt release tarballs (`darwin/arm64`, `darwin/amd64`, `linux/amd64`) are published automatically on semver tags via `.github/workflows/release-cli.yml`. A Homebrew formula will be added once `v1.0.0` is tagged.
 
 ## Commands
 

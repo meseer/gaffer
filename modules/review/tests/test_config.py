@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for modules/review/config.py (.github/gaffer.yml parser and merger)."""
+"""Tests for modules/review/config.py (.github/gaffer.yml parser and validator)."""
 
 from __future__ import annotations
 
@@ -33,6 +33,20 @@ class GafferYmlConfig(unittest.TestCase):
         self.assertEqual(parsed["review"]["light"], ["generated/*"])
         self.assertEqual(parsed["steward"]["areas"], ["auth"])
 
+    def test_rejects_mistakes_with_line_numbers(self):
+        cases = (
+            ("unknown key", "review:\n  high-risk:\n    - a.ts\n", "line 2"),
+            ("multiline inline list", "review:\n  backends: [\n    antigravity,\n  ]\n", "line 2"),
+            ("tabs", "review:\n\thigh_risk:\n\t  - a.ts\n", "line 2"),
+            ("scalar backends", "review:\n  backends: claude\n", "line 2"),
+            ("unknown backend", "review:\n  backends: [gemini]\n", "line 2"),
+            ("unknown section", "unknown:\n  foo: bar\n", "line 1"),
+        )
+        for label, raw, expected_line in cases:
+            with self.assertRaises(ValueError, msg=label) as ctx:
+                config.parse_gaffer_yml(raw)
+            self.assertIn(expected_line, str(ctx.exception), label)
+
     def test_merge_unions_globs_and_respects_explicit_backends_input(self):
         cfg = {
             "review": {
@@ -51,7 +65,6 @@ class GafferYmlConfig(unittest.TestCase):
         self.assertEqual(merged["light_globs"], "generated/*\nfixtures/*")
         self.assertEqual(merged["backends"], '["antigravity","claude","codex"]')
 
-        # Explicit workflow input overrides gaffer.yml backends.
         merged2 = config.merge_review_config(cfg, backends_input='["claude"]')
         self.assertEqual(merged2["backends"], '["claude"]')
 

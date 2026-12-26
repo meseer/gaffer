@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Parse optional `.github/gaffer.yml` without external YAML dependencies (Python 3.9+).
+"""Parse and strictly validate optional `.github/gaffer.yml` (stdlib-only, Python 3.9+).
 
-Supported schema (two-level mapping of scalars, inline lists, and block lists):
+Supported schema (two-level mapping of block or single-line inline lists):
 
     review:
       backends: [antigravity, claude]
@@ -11,9 +11,8 @@ Supported schema (two-level mapping of scalars, inline lists, and block lists):
       light:
         - generated/*
 
-When run as a script, merges `.github/gaffer.yml` with workflow inputs in env
-(`HIGH_RISK_GLOBS`, `LIGHT_GLOBS`, `BACKENDS`) and emits a JSON object on stdout:
-    {"high_risk_globs": "...", "light_globs": "...", "backends": "[...]"}
+Unknown keys, tab indentation, multiline inline lists, and wrong value types raise
+ValueError with the offending line number rather than being ignored silently.
 """
 
 from __future__ import annotations
@@ -22,6 +21,10 @@ import json
 import os
 import re
 import sys
+
+VALID_SECTIONS = frozenset({"review", "steward", "linear"})
+VALID_REVIEW_KEYS = frozenset({"backends", "high_risk", "light"})
+VALID_BACKENDS = frozenset({"antigravity", "claude", "codex"})
 
 
 def _strip_comment(line: str) -> str:
@@ -44,20 +47,28 @@ def _unquote(val: str) -> str:
     return val
 
 
-def _parse_inline_list(val: str) -> list[str]:
+def _parse_inline_list(val: str, line_no: int) -> list[str]:
     inner = val.strip()[1:-1].strip()
     if not inner:
         return []
-    return [_unquote(part) for part in inner.split(",") if _unquote(part)]
+    items = []
+    for part in inner.split(","):
+        item = _unquote(part)
+        if not item:
+            raise ValueError(f"line {line_no}: empty item in inline list")
+        items.append(item)
+    return items
 
 
 def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
-    """Parse the small two-level YAML subset used by `.github/gaffer.yml`."""
+    """Strictly parse `.github/gaffer.yml`, raising ValueError with line numbers on mistakes."""
     data: dict[str, dict[str, str | list[str]]] = {}
     section = ""
     current_list_key = ""
 
-    for raw in text.splitlines():
+    for line_no, raw in enumerate(text.splitlines(), start=1):
+        if "\t" in raw:
+            raise ValueError(f"line {line_no}: tabs are not supported in gaffer.yml; use spaces")
         cleaned = _strip_comment(raw).rstrip()
         if not cleaned.strip():
             continue
@@ -66,36 +77,69 @@ def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
 
         if indent == 0:
             current_list_key = ""
-            if stripped.endswith(":"):
-                section = stripped[:-1].strip()
-                data.setdefault(section, {})
-            else:
-                section = ""
+            if not stripped.endswith(":"):
+                raise ValueError(f"line {line_no}: expected top-level section ending with ':' (got {stripped!r})")
+            sec = stripped[:-1].strip()
+            if sec not in VALID_SECTIONS:
+                raise ValueError(
+                    f"line {line_no}: unknown top-level section {sec!r} (valid: {', '.join(sorted(VALID_SECTIONS))})"
+                )
+            section = sec
+            data.setdefault(section, {})
             continue
 
         if not section:
-            continue
+            raise ValueError(f"line {line_no}: indented line outside any section")
 
         if stripped.startswith("- ") or stripped == "-":
-            if current_list_key:
-                item = _unquote(stripped[1:].strip())
-                if item:
-                    existing = data[section].setdefault(current_list_key, [])
-                    if isinstance(existing, list):
-                        existing.append(item)
+            if not current_list_key:
+                raise ValueError(f"line {line_no}: unexpected list item outside a list key")
+            item = _unquote(stripped[1:].strip())
+            if not item:
+                raise ValueError(f"line {line_no}: empty list item")
+            if section == "review" and current_list_key == "backends":
+                if item.lower() not in VALID_BACKENDS:
+                    raise ValueError(
+                        f"line {line_no}: unknown backend {item!r} (valid: {', '.join(sorted(VALID_BACKENDS))})"
+                    )
+                item = item.lower()
+            existing = data[section].setdefault(current_list_key, [])
+            if isinstance(existing, list):
+                existing.append(item)
             continue
 
         match = re.match(r"^([A-Za-z0-9_-]+)\s*:\s*(.*)$", stripped)
         if not match:
-            continue
+            raise ValueError(f"line {line_no}: unsupported YAML syntax {stripped!r}")
         key, val = match.group(1), match.group(2).strip()
+
+        if section == "review" and key not in VALID_REVIEW_KEYS:
+            raise ValueError(
+                f"line {line_no}: unknown key {key!r} under 'review' (valid: {', '.join(sorted(VALID_REVIEW_KEYS))})"
+            )
+
+        if val.startswith("[") and not val.endswith("]"):
+            raise ValueError(f"line {line_no}: multiline inline lists are not supported; use block list syntax (- item)")
+
         if val == "":
             data[section][key] = []
             current_list_key = key
         elif val.startswith("[") and val.endswith("]"):
-            data[section][key] = _parse_inline_list(val)
+            items = _parse_inline_list(val, line_no)
+            if section == "review" and key == "backends":
+                normalized = []
+                for item in items:
+                    if item.lower() not in VALID_BACKENDS:
+                        raise ValueError(
+                            f"line {line_no}: unknown backend {item!r} (valid: {', '.join(sorted(VALID_BACKENDS))})"
+                        )
+                    normalized.append(item.lower())
+                items = normalized
+            data[section][key] = items
             current_list_key = ""
         else:
+            if section == "review" and key in VALID_REVIEW_KEYS:
+                raise ValueError(f"line {line_no}: 'review.{key}' must be a list (got scalar {val!r})")
             data[section][key] = _unquote(val)
             current_list_key = ""
 
@@ -148,8 +192,12 @@ def main() -> int:
     path = sys.argv[1] if len(sys.argv) > 1 else ""
     cfg: dict[str, dict[str, str | list[str]]] = {}
     if path and os.path.isfile(path):
-        with open(path) as f:
-            cfg = parse_gaffer_yml(f.read())
+        try:
+            with open(path) as f:
+                cfg = parse_gaffer_yml(f.read())
+        except ValueError as err:
+            print(f"Invalid {path}: {err}", file=sys.stderr)
+            return 1
     merged = merge_review_config(
         cfg,
         high_risk_input=os.environ.get("HIGH_RISK_GLOBS", ""),

@@ -2,20 +2,24 @@ package cli
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/meseer/gaffer/internal/executil"
+	"github.com/meseer/gaffer/internal/macos"
 )
 
 // App holds injectable I/O and command execution for the CLI.
 type App struct {
-	Version string
-	Exec    executil.Runner
-	In      io.Reader
-	Out     io.Writer
-	Err     io.Writer
+	Version          string
+	Exec             executil.Runner
+	In               io.Reader
+	Out              io.Writer
+	Err              io.Writer
+	LaunchDaemonsDir string // optional override for tests
 }
 
 func NewApp(version string) *App {
@@ -26,6 +30,14 @@ func NewApp(version string) *App {
 		Out:     os.Stdout,
 		Err:     os.Stderr,
 	}
+}
+
+func (a *App) newManager() macos.Manager {
+	mgr := macos.NewManager(a.Exec)
+	if a.LaunchDaemonsDir != "" {
+		mgr.LaunchDaemonsDir = a.LaunchDaemonsDir
+	}
+	return mgr
 }
 
 func (a *App) Run(ctx context.Context, args []string) error {
@@ -52,6 +64,45 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		a.printUsage()
 		return fmt.Errorf("unknown command %q", args[0])
 	}
+}
+
+// parseFlagsAnyOrder allows flags to appear before or after positional arguments
+// (preventing Go's flag.FlagSet from silently ignoring trailing flags like --dry-run).
+func parseFlagsAnyOrder(fs *flag.FlagSet, args []string) error {
+	type boolFlag interface {
+		IsBoolFlag() bool
+	}
+	var flagArgs, posArgs []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			posArgs = append(posArgs, arg)
+			continue
+		}
+		flagArgs = append(flagArgs, arg)
+		trimmed := strings.TrimLeft(arg, "-")
+		if strings.Contains(trimmed, "=") {
+			continue
+		}
+		f := fs.Lookup(trimmed)
+		if f == nil {
+			// Unknown flag; pass through so fs.Parse reports the standard error.
+			continue
+		}
+		if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+			continue
+		}
+		if i+1 < len(args) {
+			i++
+			flagArgs = append(flagArgs, args[i])
+		}
+	}
+	reordered := append(flagArgs, posArgs...)
+	return fs.Parse(reordered)
 }
 
 func (a *App) printUsage() {

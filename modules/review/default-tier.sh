@@ -27,8 +27,14 @@ matches_extra() {
   return 1
 }
 
+# Word-boundary regex for security/access-control filenames so short words like
+# `rls`, `lock`, and `key` do not match `urls.ts`, `clock.ts`, `blocks/`, or `keyboard.ts`.
+HIGH_WORD_RE='(^|[/._-])(auth|oauth|security|crypto|encrypt|decrypt|cipher|token|tokens|session|sessions|secret|secrets|key|keys|lock|backup|invite|invites|permission|permissions|policy|policies|rls)([/._-]|$)'
+ISOLATION_RE='(^|[/._-])isolation([/._-]|$)'
+
 while IFS= read -r path; do
   [[ -z "$path" ]] && continue
+  lower=$(printf '%s' "$path" | tr '[:upper:]' '[:lower:]')
 
   if matches_extra "$path" "${HIGH_RISK_GLOBS:-}"; then
     echo high
@@ -39,38 +45,52 @@ while IFS= read -r path; do
     continue
   fi
 
+  # Always high: CI/CD workflows, reusable actions, database migrations, isolation tests.
   case "$path" in
-    # Always high: CI/CD workflows, reusable actions, database migrations, isolation tests.
-    .github/* | actions/* | *migrations*/* | *.sql | *isolation*)
+    .github/* | actions/* | *migrations*/* | *.sql)
       echo high
       exit 0 ;;
+  esac
+  if [[ "$lower" =~ $ISOLATION_RE ]]; then
+    echo high
+    exit 0
+  fi
 
-    # Light: documentation, markdown, tests, benchmarks (checked before broad
-    # name patterns like *auth* or *key* so ordinary unit tests stay light).
+  # Light: documentation, markdown, tests, benchmarks (checked before broad
+  # word patterns so ordinary unit tests stay light).
+  case "$path" in
     *.md | docs/* | */docs/* | \
     test/* | tests/* | */test/* | */tests/* | \
     *.test.* | *.spec.* | *_test.* | test_*.py | measure/*)
-      ;;
+      continue ;;
+  esac
 
-    # Dependency lockfiles stay normal rather than tripping the *lock* encryption stem.
-    *.lock | *-lock.* | *lockfile*)
-      tier=normal ;;
+  # Real dependency lockfiles stay normal rather than tripping the `lock` word stem.
+  case "${path##*/}" in
+    package-lock.json | npm-shrinkwrap.json | pnpm-lock.yaml | yarn.lock | \
+    bun.lock | bun.lockb | Cargo.lock | Gemfile.lock | poetry.lock | uv.lock | \
+    composer.lock | Podfile.lock | Package.resolved | go.sum | *.lock)
+      tier=normal
+      continue ;;
+  esac
 
-    # High: contracts, infra/deploy config, auth/crypto/access-control code, app manifests.
+  # High: contracts, infra/deploy config, app manifests, and security/access-control modules.
+  case "$path" in
     *openapi*.yaml | *openapi*.yml | *openapi*.json | *.tsp | contract/* | \
     *wrangler*.json | *wrangler*.jsonc | *wrangler*.toml | \
     Dockerfile* | docker-compose* | terraform/* | *.tf | \
-    *auth* | *security* | *crypto* | *encrypt* | *decrypt* | *cipher* | \
-    *token* | *session* | *secret* | *key* | *lock* | *backup* | \
-    *invite* | *permission* | *policy* | *rls* | \
     scripts/deploy* | scripts/admin* | scripts/release* | admin/* | \
     *AndroidManifest.xml | *Info.plist | *.entitlements)
       echo high
       exit 0 ;;
-
-    *)
-      tier=normal ;;
   esac
+
+  if [[ "$lower" =~ $HIGH_WORD_RE ]]; then
+    echo high
+    exit 0
+  fi
+
+  tier=normal
 done
 
 echo "$tier"

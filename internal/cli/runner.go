@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"strings"
 	"text/tabwriter"
 
 	"github.com/meseer/gaffer/internal/gh"
@@ -15,7 +16,7 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		a.printRunnerUsage()
 		return nil
 	}
-	mgr := macos.NewManager(a.Exec)
+	mgr := a.newManager()
 
 	switch args[0] {
 	case "add":
@@ -27,10 +28,10 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
 		noSetVar := fs.Bool("no-set-review-runner", false, "Do not set the REVIEW_RUNNER repository variable")
 		dryRun := fs.Bool("dry-run", false, "Show planned actions and plist without modifying the system")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlagsAnyOrder(fs, args[1:]); err != nil {
 			return err
 		}
-		repo, err := a.resolveRepo(ctx, fs.Args())
+		repo, err := a.resolveRepoFromDir(ctx, ".", fs.Args())
 		if err != nil {
 			return err
 		}
@@ -51,6 +52,9 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		})
 
 	case "list", "ls":
+		if len(args) > 1 {
+			return fmt.Errorf("runner list takes no arguments (got: %s)", strings.Join(args[1:], " "))
+		}
 		runners, err := mgr.List(ctx)
 		if err != nil {
 			return err
@@ -86,10 +90,10 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		fs.SetOutput(a.Err)
 		ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS user")
 		dryRun := fs.Bool("dry-run", false, "Print planned removal without executing")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlagsAnyOrder(fs, args[1:]); err != nil {
 			return err
 		}
-		repo, err := a.resolveRepo(ctx, fs.Args())
+		repo, err := a.resolveRepoFromDir(ctx, ".", fs.Args())
 		if err != nil {
 			return err
 		}
@@ -106,8 +110,11 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS user")
 		days := fs.Int("days", 14, "Delete _diag logs older than N days")
 		dryRun := fs.Bool("dry-run", false, "Print planned prune without deleting files")
-		if err := fs.Parse(args[1:]); err != nil {
+		if err := parseFlagsAnyOrder(fs, args[1:]); err != nil {
 			return err
+		}
+		if len(fs.Args()) > 0 {
+			return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
 		}
 		return mgr.Prune(ctx, macos.PruneOptions{
 			CIUser: *ciUser,
@@ -133,19 +140,25 @@ Usage:
   gaffer runner add [flags] [owner/repo]      Register and bootstrap a LaunchDaemon runner
   gaffer runner list                          List gaffer-managed runners and GitHub status
   gaffer runner remove [flags] [owner/repo]   Unregister and delete a runner
-  gaffer runner prune [flags]                 Prune old _diag logs and temp artifacts
+  gaffer runner prune [flags]                 Prune old _diag logs
 `)
 }
 
-func (a *App) resolveRepo(ctx context.Context, positional []string) (string, error) {
-	if len(positional) > 0 {
+func (a *App) resolveRepoFromDir(ctx context.Context, dir string, positional []string) (string, error) {
+	if len(positional) > 1 {
+		return "", fmt.Errorf("unexpected extra arguments: %s", strings.Join(positional[1:], " "))
+	}
+	if len(positional) == 1 {
 		if _, _, err := gh.ValidateRepo(positional[0]); err != nil {
 			return "", err
 		}
 		return positional[0], nil
 	}
+	if dir == "" {
+		dir = "."
+	}
 	client := gh.Client{Exec: a.Exec}
-	repo, err := client.DetectRepoFromGit(ctx, ".")
+	repo, err := client.DetectRepoFromGit(ctx, dir)
 	if err != nil {
 		return "", fmt.Errorf("specify owner/repo or run from inside a GitHub repository checkout: %w", err)
 	}

@@ -107,6 +107,10 @@ runs:
       run: |
         set -euo pipefail
         modules="$GITHUB_ACTION_PATH/../../modules"
+        # Export PR head early so any config validation failure still reports an error on commit status.
+        pr_head=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq .head.sha)
+        echo "head=$pr_head" >> "$GITHUB_OUTPUT"
+
         # Merge optional `.github/gaffer.yml` from main with workflow inputs.
         merged_cfg=$(
           HIGH_RISK_GLOBS="$HIGH_RISK_GLOBS" \

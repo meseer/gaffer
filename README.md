@@ -17,7 +17,7 @@ Shared agent automation, adversarial PR review workflows, and onboarding CLI for
 ### Option 1: Single-command onboarding via `gaffer` CLI (recommended)
 
 ```bash
-# Build/install locally (or via Homebrew; see docs/cli.md):
+# Build/install locally (see docs/cli.md):
 go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 
 # From inside any repository checkout:
