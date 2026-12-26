@@ -18,6 +18,10 @@ import (
 
 const claudeOAuthSecretName = "CLAUDE_CODE_OAUTH_TOKEN"
 
+// minClaudeOAuthTokenLen guards against storing a truncated token (real Anthropic
+// `sk-ant-oat01-...` tokens are ~108 characters; anything shorter than 80 chars was cut off).
+const minClaudeOAuthTokenLen = 80
+
 var (
 	ansiCSIRe        = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 	ansiOSCRe        = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
@@ -169,11 +173,14 @@ func extractClaudeOAuthToken(raw string) string {
 			candidate += next
 			prevLen = len(strings.TrimRight(nextRaw, " \t"))
 		}
-		if m := claudeOAuthTokRe.FindString(candidate); m != "" {
+		if m := claudeOAuthTokRe.FindString(candidate); len(m) >= minClaudeOAuthTokenLen {
 			return m
 		}
 	}
-	return claudeOAuthTokRe.FindString(clean)
+	if m := claudeOAuthTokRe.FindString(clean); len(m) >= minClaudeOAuthTokenLen {
+		return m
+	}
+	return ""
 }
 
 // tokenMaskWriter buffers only lines that may contain a Claude OAuth token so interactive
@@ -231,12 +238,17 @@ func (w *tokenMaskWriter) emitLine(line string) {
 	}
 	if strings.Contains(line, "sk-ant-oat01-") {
 		redacted := claudeOAuthTokRe.ReplaceAllString(line, "sk-ant-oat01-***REDACTED***")
+		tokLen := 0
+		if m := claudeOAuthTokRe.FindString(plain); m != "" {
+			tokLen = len(m)
+		}
 		if redacted == line {
 			// Short fragment before PTY wrap.
 			idx := strings.Index(line, "sk-ant-oat01-")
 			redacted = line[:idx] + "sk-ant-oat01-***REDACTED***\n"
 		}
-		w.redactNextLn = len(strings.TrimRight(plain, "\r\n \t")) >= minPTYWrapWidth
+		// Keep masking the next line if the token filled the line OR looks wrapped mid-token (<80 chars).
+		w.redactNextLn = len(strings.TrimRight(plain, "\r\n \t")) >= minPTYWrapWidth || tokLen < minClaudeOAuthTokenLen
 		_, _ = io.WriteString(w.dst, redacted)
 		return
 	}

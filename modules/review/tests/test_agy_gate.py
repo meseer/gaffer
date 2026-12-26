@@ -45,6 +45,10 @@ class AgyGate(unittest.TestCase):
             {"CommandLine": "git diff -c core.pager=sh"},
             {"CommandLine": "git diff -ccore.pager=sh"},
             {"CommandLine": "git log --exec=id"},
+            {"CommandLine": "git blame --contents=/etc/passwd src/api.ts"},
+            {"CommandLine": "git blame --ignore-revs-file=/etc/passwd src/api.ts"},
+            {"CommandLine": "git diff -O/etc/passwd"},
+            {"CommandLine": "git diff --no-index /etc/passwd /dev/null"},
             {"CommandLine": "git diff", "BypassSandbox": True},
             {"CommandLine": "cat /etc/passwd"},
         ):

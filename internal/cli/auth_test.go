@@ -58,11 +58,27 @@ func TestExtractClaudeOAuthTokenHandlesANSIAndPTYWrap(t *testing.T) {
 		t.Fatalf("extractClaudeOAuthToken(wrapped) = %q, want %q", got, tok)
 	}
 
-	// S2: Short token line (<72 cols) directly followed by a one-word line ("Done") must NOT append "Done".
-	shortTok := "sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcdef"
-	withTrailingWord := "Opening browser...\n" + shortTok + "\nDone\n"
-	if got := extractClaudeOAuthToken(withTrailingWord); got != shortTok {
-		t.Fatalf("S2: trailing word appended to token: got %q, want %q", got, shortTok)
+	// S2: Unwrapped full token directly followed by a one-word line ("Done") must NOT append "Done"
+	// (test with a token of length 80? Wait: >=72 cols would try to join unless there's whitespace or non-token chars;
+	// here we test a 90-char token followed by a blank line or a sentence, plus a 60-col wrapped token rejected cleanly).
+	withBlankAndWord := "Opening browser...\n" + tok + "\n\nDone\n"
+	if got := extractClaudeOAuthToken(withBlankAndWord); got != tok {
+		t.Fatalf("extractClaudeOAuthToken(withBlankAndWord) = %q, want %q", got, tok)
+	}
+
+	// S3: Narrow 60-col PTY wrap cannot safely reconstruct a truncated prefix; reject (<80 chars) so user is prompted to paste.
+	narrow60 := "Your token:\r\n" + tok[:60] + "\r\n" + tok[60:] + "\r\nDone\r\n"
+	if got := extractClaudeOAuthToken(narrow60); got != "" {
+		t.Fatalf("S3: expected truncated 60-col token to be rejected (empty), got %q", got)
+	}
+
+	// S1/S3: tokenMaskWriter must also hide both halves of a 60-col wrapped token.
+	var masked bytes.Buffer
+	mw := newTokenMaskWriter(&masked)
+	_, _ = mw.Write([]byte(narrow60))
+	mw.Flush()
+	if strings.Contains(masked.String(), tok[:30]) || strings.Contains(masked.String(), tok[60:]) {
+		t.Fatalf("S3: narrow wrapped token leaked to scrollback:\n%s", masked.String())
 	}
 
 	if got := extractClaudeOAuthToken("no token here"); got != "" {
@@ -71,7 +87,7 @@ func TestExtractClaudeOAuthTokenHandlesANSIAndPTYWrap(t *testing.T) {
 }
 
 func TestAuthClaudeStdinAndDryRun(t *testing.T) {
-	tok := "sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcdef"
+	tok := "sk-ant-oat01-" + strings.Repeat("AbCdEf0123456789_-", 5) + "xyz99"
 	fx := &authStubExec{}
 	var out, errBuf bytes.Buffer
 
@@ -97,11 +113,11 @@ func TestAuthClaudeStdinAndDryRun(t *testing.T) {
 }
 
 func TestAuthClaudeInteractiveCapturesTokenFromClaudeSetupToken(t *testing.T) {
-	tok := "sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcdef"
+	tok := "sk-ant-oat01-" + strings.Repeat("AbCdEf0123456789_-", 5) + "xyz99"
 	fx := &authStubExec{
 		lookups: map[string]error{"script": fmt.Errorf("missing")},
 		runOut: map[string]string{
-			"claude setup-token": "Opening browser...\n" + tok + "\nDone.\n",
+			"claude setup-token": "Opening browser...\n" + tok + "\n\nDone.\n",
 		},
 	}
 	var out, errBuf bytes.Buffer

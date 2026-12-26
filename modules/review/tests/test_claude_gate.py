@@ -78,6 +78,10 @@ class ClaudeGateTests(unittest.TestCase):
         for bad_cmd in (
             f"git diff --output={self.outside / 'pwned.txt'}",
             "git diff --output=local.txt",
+            f"git blame --contents={self.outside / 'secret.txt'} src.txt",
+            f"git blame --ignore-revs-file={self.outside / 'secret.txt'} src.txt",
+            f"git diff -O{self.outside / 'secret.txt'}",
+            f"git diff -O {self.outside / 'secret.txt'}",
             f"git diff --no-index {self.outside / 'secret.txt'} /dev/null",
             "git -c core.pager=sh log",
             f"git -C {self.outside} status",
