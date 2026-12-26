@@ -1,6 +1,7 @@
 package macos
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -173,6 +174,31 @@ func extractAssetSHA(body string, asset gh.ReleaseAsset) string {
 	return ""
 }
 
+func defaultPathForHome(ciHome string) string {
+	return "/opt/homebrew/bin:" + filepath.Join(ciHome, ".local", "bin") + ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+}
+
+// sudoRun executes a privileged command from Dir="/" so `sudo -u <ciUser>`
+// never fails with `current working directory: Permission denied` when gaffer
+// is invoked from a private home directory like /Users/<user>.
+func (m Manager) sudoRun(ctx context.Context, opts executil.RunOptions, args ...string) error {
+	if opts.Dir == "" {
+		opts.Dir = "/"
+	}
+	return m.Exec.Run(ctx, opts, "sudo", args...)
+}
+
+func (m Manager) authorizeSudo(ctx context.Context, out io.Writer, reason string, commands []string) error {
+	fmt.Fprintf(out, "sudo is required to %s:\n", reason)
+	for _, c := range commands {
+		fmt.Fprintf(out, "  - %s\n", c)
+	}
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "-v"); err != nil {
+		return fmt.Errorf("sudo authorization failed: %w", err)
+	}
+	return nil
+}
+
 // Add registers a headless LaunchDaemon runner under the `ci` user for opts.Repo.
 func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	out := opts.Out
@@ -190,10 +216,6 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	runnerName := opts.RunnerName
 	if runnerName == "" {
 		runnerName = repoName + "-ci"
-	}
-	sourceRunner := opts.SourceRunnerDir
-	if sourceRunner == "" {
-		sourceRunner = DefaultSourceRunner
 	}
 
 	// 1. Check repo visibility (guard public repos!).
@@ -218,6 +240,10 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	ciHome, err := m.HomeDir(ctx, ciUser)
 	if err != nil {
 		return err
+	}
+	sourceRunner := opts.SourceRunnerDir
+	if sourceRunner == "" {
+		sourceRunner = filepath.Join(ciHome, "actions-runner")
 	}
 
 	archName, err := m.runnerArchName()
@@ -275,9 +301,21 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		return nil
 	}
 
+	if err := m.authorizeSudo(ctx, out,
+		fmt.Sprintf("install and start the headless LaunchDaemon runner as user %q", ciUser),
+		[]string{
+			fmt.Sprintf("prepare and register %s (sudo -u %s ...)", runnerDir, ciUser),
+			fmt.Sprintf("copy .path/.env and runsvc.sh into %s (sudo -u %s cp ...)", runnerDir, ciUser),
+			fmt.Sprintf("install %s (sudo install -o root -g wheel -m 0644 ...)", plistPath),
+			fmt.Sprintf("load LaunchDaemon (sudo launchctl bootstrap system %s)", plistPath),
+		},
+	); err != nil {
+		return err
+	}
+
 	// 3. Check whether this runner directory is already configured (idempotent re-run after partial failure).
-	alreadyConfigured := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
-		"sudo", "-u", ciUser, "test", "-f", filepath.Join(runnerDir, ".runner")) == nil
+	alreadyConfigured := m.sudoRun(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
+		"-u", ciUser, "test", "-f", filepath.Join(runnerDir, ".runner")) == nil
 
 	if alreadyConfigured {
 		fmt.Fprintf(out, "-> Existing runner config found at %s/.runner; skipping unpack and config.sh\n", runnerDir)
@@ -292,9 +330,10 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 
 		// 5. Download & verify tarball if not already cached under ci's cache dir.
 		needDownload := true
-		if err := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "-u", ciUser, "test", "-f", cachedTarball); err == nil {
-			if shaOut, err := m.Exec.Output(ctx, "sudo", "-u", ciUser, "shasum", "-a", "256", cachedTarball); err == nil {
-				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(shaOut)), expectedSHA) {
+		if err := m.sudoRun(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "-u", ciUser, "test", "-f", cachedTarball); err == nil {
+			var shaBuf bytes.Buffer
+			if err := m.sudoRun(ctx, executil.RunOptions{Stdout: &shaBuf, Stderr: io.Discard}, "-u", ciUser, "shasum", "-a", "256", cachedTarball); err == nil {
+				if strings.HasPrefix(strings.ToLower(strings.TrimSpace(shaBuf.String())), expectedSHA) {
 					needDownload = false
 					fmt.Fprintf(out, "-> Reusing cached %s (SHA-256 verified)\n", asset.Name)
 				}
@@ -308,27 +347,27 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 				return err
 			}
 			defer os.Remove(tempTarball)
-			if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "mkdir", "-p", cacheDir); err != nil {
+			if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "mkdir", "-p", cacheDir); err != nil {
 				return err
 			}
-			if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "install", "-o", ciUser, "-m", "0644", tempTarball, cachedTarball); err != nil {
+			if err := m.sudoRun(ctx, executil.RunOptions{}, "install", "-o", ciUser, "-m", "0644", tempTarball, cachedTarball); err != nil {
 				return err
 			}
 		}
 
 		// 6. Unpack runner into /Users/ci/runners/<repo>.
 		fmt.Fprintf(out, "-> Preparing %s as user %s...\n", runnerDir, ciUser)
-		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "mkdir", "-p", runnerDir); err != nil {
+		if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "mkdir", "-p", runnerDir); err != nil {
 			return err
 		}
-		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "tar", "-xzf", cachedTarball, "-C", runnerDir); err != nil {
+		if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "tar", "-xzf", cachedTarball, "-C", runnerDir); err != nil {
 			return fmt.Errorf("extract runner tarball: %w", err)
 		}
 
 		// 7. Register runner as ci (token passed via env, never interpolated in shell).
 		fmt.Fprintf(out, "-> Registering runner %q (%s)...\n", runnerName, strings.Join(labels, ","))
-		if err := m.Exec.Run(ctx, executil.RunOptions{},
-			"sudo", "-u", ciUser, "env", "HOME="+ciHome, "RUNNER_TOKEN="+token,
+		if err := m.sudoRun(ctx, executil.RunOptions{},
+			"-u", ciUser, "env", "HOME="+ciHome, "RUNNER_TOKEN="+token,
 			"sh", "-c", `cd "$1" && shift && ./config.sh --token "$RUNNER_TOKEN" "$@"`, "_",
 			runnerDir,
 			"--url", "https://github.com/"+opts.Repo,
@@ -346,23 +385,23 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	fmt.Fprintf(out, "-> Configuring .path and runsvc.sh...\n")
 	srcPath := filepath.Join(sourceRunner, ".path")
 	dstPath := filepath.Join(runnerDir, ".path")
-	if err := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "-u", ciUser, "test", "-f", srcPath); err == nil {
-		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "cp", srcPath, dstPath); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "-u", ciUser, "test", "-f", srcPath); err == nil {
+		if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "cp", srcPath, dstPath); err != nil {
 			return fmt.Errorf("copy .path from %s: %w", sourceRunner, err)
 		}
 	} else {
-		if err := m.Exec.Run(ctx, executil.RunOptions{Stdin: strings.NewReader(DefaultPathFallback + "\n"), Stdout: io.Discard},
-			"sudo", "-u", ciUser, "tee", dstPath); err != nil {
+		if err := m.sudoRun(ctx, executil.RunOptions{Stdin: strings.NewReader(defaultPathForHome(ciHome) + "\n"), Stdout: io.Discard},
+			"-u", ciUser, "tee", dstPath); err != nil {
 			return fmt.Errorf("write default .path: %w", err)
 		}
 	}
 	srcEnv := filepath.Join(sourceRunner, ".env")
-	if err := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "sudo", "-u", ciUser, "test", "-f", srcEnv); err == nil {
-		if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "cp", srcEnv, filepath.Join(runnerDir, ".env")); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}, "-u", ciUser, "test", "-f", srcEnv); err == nil {
+		if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "cp", srcEnv, filepath.Join(runnerDir, ".env")); err != nil {
 			return fmt.Errorf("copy .env from %s: %w", sourceRunner, err)
 		}
 	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "cp",
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "cp",
 		filepath.Join(runnerDir, "bin", "runsvc.sh"),
 		filepath.Join(runnerDir, "runsvc.sh"),
 	); err != nil {
@@ -383,13 +422,13 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	}
 	tmpPlist.Close()
 
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "install", "-o", "root", "-g", "wheel", "-m", "0644", tmpPlistPath, plistPath); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "install", "-o", "root", "-g", "wheel", "-m", "0644", tmpPlistPath, plistPath); err != nil {
 		return fmt.Errorf("install LaunchDaemon plist: %w", err)
 	}
 	if err := m.bootoutAndWait(ctx, label); err != nil {
 		return err
 	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "launchctl", "bootstrap", "system", plistPath); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "launchctl", "bootstrap", "system", plistPath); err != nil {
 		return fmt.Errorf("bootstrap LaunchDaemon %s: %w", label, err)
 	}
 
@@ -446,7 +485,7 @@ func (m Manager) bootoutAndWait(ctx context.Context, label string) error {
 	if _, err := m.Exec.Output(ctx, "launchctl", "print", "system/"+label); err != nil {
 		return nil // Not currently loaded.
 	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "launchctl", "bootout", "system/"+label); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "launchctl", "bootout", "system/"+label); err != nil {
 		return fmt.Errorf("unload LaunchDaemon %s: %w", label, err)
 	}
 	deadline := time.Now().Add(5 * time.Second)
@@ -565,6 +604,17 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 		return nil
 	}
 
+	if err := m.authorizeSudo(ctx, out,
+		"unload and remove the headless LaunchDaemon runner",
+		[]string{
+			fmt.Sprintf("unload LaunchDaemon (sudo launchctl bootout system/%s)", label),
+			fmt.Sprintf("unregister runner in %s as user %q (sudo -u %s ... ./config.sh remove)", runnerDir, ciUser, ciUser),
+			fmt.Sprintf("delete %s and %s (sudo rm ...)", runnerDir, plistPath),
+		},
+	); err != nil {
+		return err
+	}
+
 	// Step 1: Unload LaunchDaemon (safe to repeat if already unloaded).
 	fmt.Fprintf(out, "-> Unloading LaunchDaemon %s...\n", label)
 	if err := m.bootoutAndWait(ctx, label); err != nil {
@@ -572,16 +622,16 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 	}
 
 	// Step 2: Unregister in GitHub if .runner still exists (safe to repeat if already unregistered).
-	hasRunnerConfig := m.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
-		"sudo", "-u", ciUser, "test", "-f", filepath.Join(runnerDir, ".runner")) == nil
+	hasRunnerConfig := m.sudoRun(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
+		"-u", ciUser, "test", "-f", filepath.Join(runnerDir, ".runner")) == nil
 	if hasRunnerConfig {
 		fmt.Fprintf(out, "-> Unregistering runner from %s...\n", opts.Repo)
 		token, err := m.GH.RemoveToken(ctx, opts.Repo)
 		if err != nil {
 			return fmt.Errorf("fetch remove token for %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 		}
-		if err := m.Exec.Run(ctx, executil.RunOptions{},
-			"sudo", "-u", ciUser, "env", "HOME="+ciHome, "REMOVE_TOKEN="+token,
+		if err := m.sudoRun(ctx, executil.RunOptions{},
+			"-u", ciUser, "env", "HOME="+ciHome, "REMOVE_TOKEN="+token,
 			"sh", "-c", `cd "$1" && ./config.sh remove --token "$REMOVE_TOKEN"`, "_",
 			runnerDir,
 		); err != nil {
@@ -607,10 +657,10 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 
 	// Step 4: Remove runner directory, then delete the plist LAST so failed earlier steps stay repeatable.
 	fmt.Fprintf(out, "-> Removing %s...\n", runnerDir)
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-rf", runnerDir); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "rm", "-rf", runnerDir); err != nil {
 		return err
 	}
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "rm", "-f", plistPath); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "rm", "-f", plistPath); err != nil {
 		return fmt.Errorf("remove plist %s: %w", plistPath, err)
 	}
 	fmt.Fprintf(out, "✓ Removed runner %s\n", label)
@@ -640,6 +690,14 @@ func (m Manager) Prune(ctx context.Context, opts PruneOptions) error {
 		fmt.Fprintf(out, "[dry-run] Would prune _diag logs older than %d days under %s/*\n", days, runnersRoot)
 		return nil
 	}
+	if err := m.authorizeSudo(ctx, out,
+		fmt.Sprintf("prune _diag logs owned by user %q", ciUser),
+		[]string{
+			fmt.Sprintf("delete files older than %d days under %s/*/_diag (sudo -u %s find ...)", days, runnersRoot, ciUser),
+		},
+	); err != nil {
+		return err
+	}
 	script := fmt.Sprintf(`
 set -eu
 root="$1"
@@ -649,7 +707,7 @@ for dir in "$root"/*; do
   find "$dir/_diag" -type f -mtime +%d -delete 2>/dev/null || true
 done
 `, days)
-	if err := m.Exec.Run(ctx, executil.RunOptions{}, "sudo", "-u", ciUser, "sh", "-c", script, "_", runnersRoot); err != nil {
+	if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "sh", "-c", script, "_", runnersRoot); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "✓ Pruned _diag logs older than %dd under %s\n", days, runnersRoot)
