@@ -103,6 +103,7 @@ runs:
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         github_token: ${{ inputs.github_token }}
+        allowed_bots: 'dependabot[bot]'
         prompt: |
           Review pull request #${{ inputs.number }} at
           ${{ inputs.head }}: round ${{ inputs.round }},

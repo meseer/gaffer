@@ -235,4 +235,33 @@ func TestEnableDependabotPrintsSecretParityHints(t *testing.T) {
 	if !strings.Contains(got, "gaffer auth claude --dependabot meseer/gaffer") {
 		t.Errorf("expected CLAUDE_CODE_OAUTH_TOKEN Dependabot mirror hint, got:\n%s", got)
 	}
+
+	// F2: Repos using DEPENDABOT_APP_* should not be warned about missing DEPENDABOT_MERGE_TOKEN.
+	dirApp := t.TempDir()
+	fxApp := &authStubExec{
+		outputs: map[string]string{
+			"git -C " + dirApp + " remote get-url origin":                      "https://github.com/meseer/gaffer.git\n",
+			"gh secret list --repo meseer/gaffer --json name":                  `[{"name":"DEPENDABOT_APP_ID"},{"name":"DEPENDABOT_APP_PRIVATE_KEY"}]`,
+			"gh secret list --app dependabot --repo meseer/gaffer --json name": `[]`,
+		},
+	}
+	var outApp bytes.Buffer
+	app2 := &App{Version: "test", Exec: fxApp, In: strings.NewReader(""), Out: &outApp, Err: &bytes.Buffer{}}
+	if err := app2.Run(context.Background(), []string{"enable", "dependabot", "--dir", dirApp}); err != nil {
+		t.Fatalf("enable dependabot (merge app) failed: %v", err)
+	}
+	if strings.Contains(outApp.String(), "gaffer auth dependabot") {
+		t.Errorf("F2: should not warn about DEPENDABOT_MERGE_TOKEN when DEPENDABOT_APP_* is set:\n%s", outApp.String())
+	}
+}
+
+func TestReadSecretLineRespectsContextCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	defer pr.Close()
+	defer pw.Close()
+	cancel()
+	if _, err := readSecretLine(ctx, pr, &bytes.Buffer{}); err == nil {
+		t.Fatalf("F3: expected context cancellation error from readSecretLine")
+	}
 }

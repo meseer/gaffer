@@ -216,6 +216,8 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 			if hasDepMerge && depErr == nil {
 				if secrets[dependabotMergeSecretName] && depSecrets[dependabotMergeSecretName] {
 					check(dependabotMergeSecretName, nil, "configured (Actions + Dependabot)")
+				} else if !secrets[dependabotMergeSecretName] && !depSecrets[dependabotMergeSecretName] && hasDependabotMergeApp(secrets) {
+					check(dependabotMergeSecretName, nil, "using merge App (DEPENDABOT_APP_*)")
 				} else {
 					warn(dependabotMergeSecretName, "missing in Actions or Dependabot secrets (run `gaffer auth dependabot "+repo+"`)")
 				}

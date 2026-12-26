@@ -103,8 +103,8 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir string)
 	if errA != nil || errD != nil {
 		return
 	}
-	if !actionsSecrets[dependabotMergeSecretName] || !depSecrets[dependabotMergeSecretName] {
-		fmt.Fprintf(a.Out, "%s %s must be set in both Actions and Dependabot secrets — run: gaffer auth dependabot %s\n",
+	if !hasDependabotMergeApp(actionsSecrets) && (!actionsSecrets[dependabotMergeSecretName] || !depSecrets[dependabotMergeSecretName]) {
+		fmt.Fprintf(a.Out, "%s %s must be set in both Actions and Dependabot secrets (unless using DEPENDABOT_APP_*) — run: gaffer auth dependabot %s\n",
 			st.Yellow("!"), dependabotMergeSecretName, repo)
 	}
 	if actionsSecrets[claudeOAuthSecretName] && !depSecrets[claudeOAuthSecretName] {

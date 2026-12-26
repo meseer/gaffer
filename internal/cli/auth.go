@@ -20,9 +20,15 @@ import (
 )
 
 const (
-	claudeOAuthSecretName     = "CLAUDE_CODE_OAUTH_TOKEN"
-	dependabotMergeSecretName = "DEPENDABOT_MERGE_TOKEN"
+	claudeOAuthSecretName      = "CLAUDE_CODE_OAUTH_TOKEN"
+	dependabotMergeSecretName  = "DEPENDABOT_MERGE_TOKEN"
+	dependabotAppIDSecretName  = "DEPENDABOT_APP_ID"
+	dependabotAppKeySecretName = "DEPENDABOT_APP_PRIVATE_KEY"
 )
+
+func hasDependabotMergeApp(secrets map[string]bool) bool {
+	return secrets[dependabotAppIDSecretName] && secrets[dependabotAppKeySecretName]
+}
 
 // minClaudeOAuthTokenLen guards against storing a truncated token (real Anthropic
 // `sk-ant-oat01-...` tokens are ~108 characters; anything shorter than 80 chars was cut off).
@@ -164,7 +170,11 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 		if token == "" {
 			fmt.Fprintf(a.Out, "\n%s Could not detect the token automatically from claude setup-token output.\n", st.Yellow("!"))
 			fmt.Fprintf(a.Out, "Paste the sk-ant-oat01-... token (or press Enter to cancel): ")
-			token = extractClaudeOAuthToken(readSecretLine(a.In, a.Out))
+			line, readErr := readSecretLine(ctx, a.In, a.Out)
+			if readErr != nil {
+				return readErr
+			}
+			token = extractClaudeOAuthToken(line)
 			if token == "" {
 				return fmt.Errorf("cancelled: no valid Claude OAuth token (sk-ant-oat01-...) provided")
 			}
@@ -222,7 +232,11 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.Out, "   https://github.com/settings/personal-access-tokens/new\n")
 		fmt.Fprintf(a.Out, "   %s\n", st.Dim("Repository permissions: Contents (Read & write), Pull requests (Read & write), Workflows (Read & write)"))
 		fmt.Fprintf(a.Out, "\nPaste the PAT (or press Enter to cancel): ")
-		token = readSecretLine(a.In, a.Out)
+		var readErr error
+		token, readErr = readSecretLine(ctx, a.In, a.Out)
+		if readErr != nil {
+			return readErr
+		}
 	}
 	if len(token) < 20 || strings.ContainsAny(token, " \t\r\n") {
 		return fmt.Errorf("invalid or empty token for %s (expected a single-line GitHub fine-grained PAT)", dependabotMergeSecretName)
@@ -241,7 +255,7 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 	return nil
 }
 
-func readSecretLine(in io.Reader, out io.Writer) string {
+func readSecretLine(ctx context.Context, in io.Reader, out io.Writer) (string, error) {
 	if f, ok := in.(*os.File); ok {
 		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
 			cmd := exec.Command("stty", "-echo")
@@ -258,8 +272,17 @@ func readSecretLine(in io.Reader, out io.Writer) string {
 			}
 		}
 	}
-	line, _ := bufio.NewReader(in).ReadString('\n')
-	return strings.TrimSpace(line)
+	ch := make(chan string, 1)
+	go func() {
+		line, _ := bufio.NewReader(in).ReadString('\n')
+		ch <- strings.TrimSpace(line)
+	}()
+	select {
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case val := <-ch:
+		return val, nil
+	}
 }
 
 // minPTYWrapWidth is the minimum visible width of a line containing a Claude OAuth token
