@@ -63,7 +63,7 @@ import glob, os, re, sys
 
 worktree, tag = sys.argv[1], sys.argv[2]
 pattern = re.compile(r"(meseer/gaffer/actions/[a-z0-9_-]+)@[^\s\"']+")
-for rel in (".github/workflows/review.yml", ".github/workflows/review-retry.yml"):
+for rel in (".github/workflows/review.yml", ".github/workflows/review-retry.yml", ".github/workflows/steward.yml"):
     path = os.path.join(worktree, rel)
     with open(path) as f:
         text = f.read()
@@ -73,7 +73,7 @@ for rel in (".github/workflows/review.yml", ".github/workflows/review-retry.yml"
 PY
 
 if [ -n "$(git -C "$worktree" status --porcelain)" ]; then
-  git -C "$worktree" add .github/workflows/review.yml .github/workflows/review-retry.yml
+  git -C "$worktree" add .github/workflows/review.yml .github/workflows/review-retry.yml .github/workflows/steward.yml
   git -C "$worktree" commit -q -m "Release $tag (pin internal action refs to @$tag)"
 fi
 

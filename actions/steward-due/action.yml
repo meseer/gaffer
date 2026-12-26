@@ -1,0 +1,102 @@
+name: Gaffer Steward Due
+description: Resolve steward config and decide whether this week's steward report is due.
+
+inputs:
+  config_dir:
+    required: false
+    default: config
+  event:
+    required: true
+  workflow:
+    required: false
+    default: steward.yml
+  tracker:
+    required: false
+    default: ''
+  backend:
+    required: false
+    default: ''
+  linear_team:
+    required: false
+    default: ''
+  linear_project:
+    required: false
+    default: ''
+  review_marker:
+    required: false
+    default: ''
+  cloudflare_account:
+    required: false
+    default: ''
+  cloudflare_api_script:
+    required: false
+    default: ''
+
+outputs:
+  run:
+    value: ${{ steps.due.outputs.run }}
+  tracker:
+    value: ${{ steps.cfg.outputs.tracker }}
+  use_antigravity:
+    value: ${{ steps.cfg.outputs.use_antigravity }}
+  use_claude:
+    value: ${{ steps.cfg.outputs.use_claude }}
+  agy_model:
+    value: ${{ steps.cfg.outputs.agy_model }}
+  claude_model:
+    value: ${{ steps.cfg.outputs.claude_model }}
+  claude_effort:
+    value: ${{ steps.cfg.outputs.claude_effort }}
+  claude_turns:
+    value: ${{ steps.cfg.outputs.claude_turns }}
+  config_json:
+    value: ${{ steps.cfg.outputs.config_json }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve steward config and models
+      id: cfg
+      shell: bash
+      env:
+        CONFIG_DIR: ${{ inputs.config_dir }}
+        STEWARD_TRACKER: ${{ inputs.tracker }}
+        STEWARD_BACKEND: ${{ inputs.backend }}
+        STEWARD_LINEAR_TEAM: ${{ inputs.linear_team }}
+        STEWARD_LINEAR_PROJECT: ${{ inputs.linear_project }}
+        STEWARD_REVIEW_MARKER: ${{ inputs.review_marker }}
+        STEWARD_CLOUDFLARE_ACCOUNT: ${{ inputs.cloudflare_account }}
+        STEWARD_CLOUDFLARE_API_SCRIPT: ${{ inputs.cloudflare_api_script }}
+      run: |
+        set -euo pipefail
+        modules="$GITHUB_ACTION_PATH/../../modules"
+        cfg_file="$RUNNER_TEMP/steward-config.json"
+        python3 "$modules/steward/config.py" "$CONFIG_DIR/.github/gaffer.yml" > "$cfg_file"
+        python3 - "$cfg_file" "$modules/providers/models.json" <<'PY' >> "$GITHUB_OUTPUT"
+        import json, sys, uuid
+        cfg = json.load(open(sys.argv[1]))
+        models = json.load(open(sys.argv[2]))["steward"]
+        backend = cfg["backend"]
+        print(f"tracker={cfg['resolved_tracker']}")
+        print(f"use_antigravity={'true' if backend in ('auto', 'antigravity') else 'false'}")
+        print(f"use_claude={'true' if backend in ('auto', 'claude') else 'false'}")
+        print(f"agy_model={models['antigravity']['model']}")
+        print(f"claude_model={models['claude']['model']}")
+        print(f"claude_effort={models['claude']['effort']}")
+        print(f"claude_turns={models['claude']['turns']}")
+        eof = f"EOF_{uuid.uuid4().hex}"
+        print(f"config_json<<{eof}")
+        print(json.dumps(cfg, separators=(",", ":")))
+        print(eof)
+        PY
+
+    - name: Check whether this week's steward report is due
+      id: due
+      shell: bash
+      env:
+        GH_REPO: ${{ github.repository }}
+        EVENT: ${{ inputs.event }}
+        STEWARD_WORKFLOW: ${{ inputs.workflow }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../../modules/steward/due.py" "$RUNNER_TEMP/steward-config.json"

@@ -217,10 +217,13 @@ func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
 }
 
 var (
-	validSections   = map[string]bool{"review": true, "steward": true, "linear": true}
-	validReviewKeys = map[string]bool{"backends": true, "high_risk": true, "light": true}
-	validBackends   = map[string]bool{"antigravity": true, "claude": true, "codex": true}
-	yamlKeyRe       = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:\s*(.*)$`)
+	validSections        = map[string]bool{"review": true, "steward": true, "linear": true}
+	validReviewKeys      = map[string]bool{"backends": true, "high_risk": true, "light": true}
+	validStewardKeys     = map[string]bool{"tracker": true, "backend": true, "linear_team": true, "linear_project": true, "review_marker": true, "cloudflare_account": true, "cloudflare_api_script": true, "areas": true}
+	validStewardTrackers = map[string]bool{"auto": true, "github": true, "linear": true}
+	validStewardBackends = map[string]bool{"auto": true, "antigravity": true, "claude": true}
+	validBackends        = map[string]bool{"antigravity": true, "claude": true, "codex": true}
+	yamlKeyRe            = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:\s*(.*)$`)
 )
 
 // ValidateGafferYML mirrors modules/review/config.py's strict validation rules.
@@ -271,6 +274,9 @@ func ValidateGafferYML(text string) error {
 		if section == "review" && !validReviewKeys[key] {
 			return fmt.Errorf("line %d: unknown key %q under review", lineNo, key)
 		}
+		if section == "steward" && !validStewardKeys[key] {
+			return fmt.Errorf("line %d: unknown key %q under steward", lineNo, key)
+		}
 		if strings.HasPrefix(val, "[") && !strings.HasSuffix(val, "]") {
 			return fmt.Errorf("line %d: multiline inline lists are not supported; use block list syntax", lineNo)
 		}
@@ -280,6 +286,9 @@ func ValidateGafferYML(text string) error {
 		}
 		currentListKey = ""
 		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+			if section == "steward" && key != "areas" {
+				return fmt.Errorf("line %d: steward.%s must be a scalar string, not a list", lineNo, key)
+			}
 			inner := strings.TrimSpace(val[1 : len(val)-1])
 			if inner != "" {
 				for _, part := range strings.Split(inner, ",") {
@@ -293,6 +302,18 @@ func ValidateGafferYML(text string) error {
 		}
 		if section == "review" && validReviewKeys[key] {
 			return fmt.Errorf("line %d: review.%s must be a list (got scalar %q)", lineNo, key, val)
+		}
+		if section == "steward" {
+			if key == "areas" {
+				return fmt.Errorf("line %d: steward.areas must be a list (got scalar %q)", lineNo, val)
+			}
+			scalar := strings.ToLower(unquoteYAML(val))
+			if key == "tracker" && !validStewardTrackers[scalar] {
+				return fmt.Errorf("line %d: invalid steward.tracker %q", lineNo, scalar)
+			}
+			if key == "backend" && !validStewardBackends[scalar] {
+				return fmt.Errorf("line %d: invalid steward.backend %q", lineNo, scalar)
+			}
 		}
 	}
 	return nil

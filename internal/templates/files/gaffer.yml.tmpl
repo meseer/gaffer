@@ -12,3 +12,14 @@ review:
   # Extra paths kept at `light`-tier review:
   # light:
   #   - generated/*
+
+# steward:
+#   tracker: auto              # auto (linear if LINEAR_STEWARD_* secrets set, else github), github, or linear
+#   backend: auto              # auto (antigravity -> claude), antigravity, or claude
+#   linear_team: PIT           # required only when tracker is linear
+#   linear_project: Codebase health
+#   cloudflare_account: ""     # optional: enables weekly Cloudflare usage analytics
+#   cloudflare_api_script: ""  # optional: Worker script name representing API traffic
+#   areas:
+#     - "Core API: src/"
+#     - "Tooling & docs: .github/, scripts/, docs/"

@@ -113,7 +113,7 @@ Usage:
 
 Commands:
   onboard [owner/repo]     Guided setup: scaffold workflows, register Mac runner, check secrets
-  enable <modules>         Scaffold thin caller workflow files (currently: review)
+  enable <modules>         Scaffold thin caller workflow files (review, steward)
   runner <subcommand>      Manage headless macOS runners (add, list, remove, prune)
   doctor [owner/repo]      Check gh auth, ci user, runners, disk space, and repo config
   version                  Print CLI version

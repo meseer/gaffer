@@ -10,7 +10,7 @@ Shared agent automation, adversarial PR review workflows, and onboarding CLI for
 | `plugins/` | Active | Zero-token CI runner status plugins for Claude Code (`plugins/claude-runner/`) and Antigravity (`plugins/agy-runner/`), plus universal `tmux`/SwiftBar status (`docs/status.md`) |
 | `modules/providers/` | Active | Shared model tier mapping (`models.json`), quota reset parsing (`limit.py`, `codex_quota.py`), and PR author-provider detection (`author.py`) |
 | `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Claude Code Actions, and opt-in Codex, with `.github/gaffer.yml` support, structured findings, risk tiers, and quota cooldown retries |
-| `modules/steward/` | Planned | Weekly codebase health steward |
+| `modules/steward/` | Active | Weekly architecture steward (GitHub Issues default + Linear opt-in, Antigravity/Claude analysis, optional Cloudflare usage analytics; see [docs/steward.md](docs/steward.md)) |
 | `modules/linear/` | Planned | Shared Linear issue scheduler, claiming, handoffs, and multi-provider build orchestration |
 
 ## Quick start

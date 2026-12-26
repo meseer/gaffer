@@ -27,6 +27,20 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 	if !strings.Contains(retry, "uses: meseer/gaffer/.github/workflows/review-retry.yml@v1") {
 		t.Fatalf("missing pinned ref in review-retry.yml:\n%s", retry)
 	}
+
+	steward, err := Render("steward.yml.tmpl", WorkflowData{Ref: "v1"})
+	if err != nil {
+		t.Fatalf("render steward.yml: %v", err)
+	}
+	if !strings.Contains(steward, "uses: meseer/gaffer/.github/workflows/steward.yml@v1") {
+		t.Fatalf("missing pinned ref in steward.yml:\n%s", steward)
+	}
+	if strings.Contains(steward, "secrets: inherit") {
+		t.Fatalf("steward.yml must never use secrets: inherit")
+	}
+	if !strings.Contains(steward, "LINEAR_STEWARD_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}") {
+		t.Fatalf("missing explicit LINEAR_STEWARD_CLIENT_ID in steward.yml:\n%s", steward)
+	}
 }
 
 func TestRenderLaunchDaemonPlist(t *testing.T) {

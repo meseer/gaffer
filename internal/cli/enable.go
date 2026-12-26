@@ -35,7 +35,7 @@ func (a *App) runEnable(_ context.Context, args []string) error {
 	dryRun := fs.Bool("dry-run", false, "Print planned writes without modifying files")
 	fs.Usage = func() {
 		fmt.Fprintln(a.Err, "Usage: gaffer enable [flags] <module>[,<module>...]")
-		fmt.Fprintln(a.Err, "Available modules: review")
+		fmt.Fprintln(a.Err, "Available modules: review, steward")
 		fs.PrintDefaults()
 	}
 	if err := parseFlagsAnyOrder(fs, args); err != nil {
@@ -98,9 +98,14 @@ func (a *App) Enable(opts EnableOptions) error {
 				})
 			}
 		case "steward":
-			return fmt.Errorf("module %q is planned for the next release (currently available: review)", mod)
+			wfData := templates.WorkflowData{Ref: opts.Ref}
+			files = append(files, plannedFile{
+				rel:  filepath.Join(".github", "workflows", "steward.yml"),
+				tmpl: "steward.yml.tmpl",
+				data: wfData,
+			})
 		default:
-			return fmt.Errorf("unknown module %q (available: review)", mod)
+			return fmt.Errorf("unknown module %q (available: review, steward)", mod)
 		}
 	}
 
