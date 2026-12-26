@@ -64,7 +64,7 @@ Key macOS details handled automatically by `gaffer runner add`:
 - Downloads and SHA-256-verifies `actions-runner-osx-arm64` once into `/Users/ci/.cache/actions-runner/` (reused across all repos).
 - Refuses to attach a self-hosted runner to a **public** repository unless `--allow-public` is explicitly passed.
 - Runs `./config.sh` first, **then** copies `.path` (and `.env`) from `/Users/ci/actions-runner/` and installs `bin/runsvc.sh` as `runsvc.sh` so `gh`, Homebrew Python, `agy`, and `codex` are always on `PATH` under `launchd`.
-- Installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` with `UserName=ci`, `HOME=/Users/ci`, and `ACTIONS_RUNNER_SVC=1`, and sets `REVIEW_RUNNER` on private repos so `Prepare` and `Verdict` run free on your Mac.
+- Installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` with `UserName=ci`, `HOME=/Users/ci`, and `ACTIONS_RUNNER_SVC=1`. On private repos it sets `REVIEW_RUNNER` so `Prepare`, `Verdict`, and model jobs all run on your Mac; on public repos (`--allow-public`) it leaves `REVIEW_RUNNER` unset (keeping `Prepare`, `Verdict`, and fork PRs on `ubuntu-latest`) and sets `ANTIGRAVITY_RUNNER` + `CLAUDE_RUNNER` for same-repo PR reviews.
 - Auto-installs the daily 04:30 disk prune LaunchDaemon (`gaffer.prune`, root-owned `/usr/local/libexec/gaffer-ci-prune.sh`) unless `--no-prune-schedule` is passed, and installs embedded Claude Code / Antigravity status plugins unless `--no-plugins` is passed.
 
 ### `gaffer plugins <install|status|uninstall>`

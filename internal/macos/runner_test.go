@@ -523,6 +523,84 @@ func TestListReadsPlistWithoutSudo(t *testing.T) {
 	}
 }
 
+func TestAddPublicRepoSetsModelRunnerVarsNotReviewRunner(t *testing.T) {
+	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"gh api repos/meseer/gaffer":                  `{"full_name":"meseer/gaffer","private":false,"default_branch":"main"}`,
+			"id ci":                                       "uid=502(ci)",
+			"gh api repos/actions/runner/releases/latest": releaseJSON,
+			"gh api repos/meseer/gaffer/actions/runners":  `{"runners":[{"id":1,"name":"gaffer-ci","status":"online"}]}`,
+		},
+		errs: map[string]error{
+			"launchctl print system/gaffer.runner.gaffer": fmt.Errorf("not loaded"),
+			"launchctl print system/gaffer.prune":         fmt.Errorf("not loaded"),
+		},
+	}
+	daemonsDir := t.TempDir()
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: daemonsDir, Arch: "arm64"}
+	if err := mgr.Add(context.Background(), AddOptions{
+		Repo:            "meseer/gaffer",
+		AllowPublic:     true,
+		NoPruneSchedule: true,
+		Out:             &bytes.Buffer{},
+		OnlineTimeout:   time.Second,
+		PollInterval:    10 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Add public repo failed: %v", err)
+	}
+	var setReview, setAgy, setClaude bool
+	for _, cmd := range fx.runs {
+		switch {
+		case strings.Contains(cmd, "gh variable set REVIEW_RUNNER"):
+			setReview = true
+		case strings.Contains(cmd, "gh variable set ANTIGRAVITY_RUNNER"):
+			setAgy = true
+		case strings.Contains(cmd, "gh variable set CLAUDE_RUNNER"):
+			setClaude = true
+		}
+	}
+	if setReview {
+		t.Errorf("public repo Add should NOT set REVIEW_RUNNER (Prepare/Verdict stay on ubuntu-latest)")
+	}
+	if !setAgy || !setClaude {
+		t.Errorf("public repo Add should set ANTIGRAVITY_RUNNER (%v) and CLAUDE_RUNNER (%v); runs:\n%s",
+			setAgy, setClaude, strings.Join(fx.runs, "\n"))
+	}
+
+	// Verify Remove cleans up ANTIGRAVITY_RUNNER and CLAUDE_RUNNER too.
+	plist := "<!-- gaffer-repo: meseer/gaffer -->\n<!-- gaffer-runner: gaffer-ci -->\n"
+	if err := os.WriteFile(filepath.Join(daemonsDir, "gaffer.runner.gaffer.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fxRem := &fakeExec{
+		outputs: map[string]string{
+			"gh variable list --repo meseer/gaffer --json name,value": `[{"name":"ANTIGRAVITY_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"gaffer-ci\"]"},{"name":"CLAUDE_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"gaffer-ci\"]"}]`,
+		},
+		errs: map[string]error{
+			"launchctl print system/gaffer.runner.gaffer":          fmt.Errorf("not loaded"),
+			"sudo -u ci test -f /Users/ci/runners/gaffer/.runner":  fmt.Errorf("missing"),
+		},
+	}
+	mgrRem := Manager{Exec: fxRem, GH: gh.Client{Exec: fxRem}, LaunchDaemonsDir: daemonsDir, Arch: "arm64"}
+	if err := mgrRem.Remove(context.Background(), RemoveOptions{Repo: "meseer/gaffer", Out: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("Remove public repo failed: %v", err)
+	}
+	var delAgy, delClaude bool
+	for _, cmd := range fxRem.runs {
+		if strings.Contains(cmd, "gh variable delete ANTIGRAVITY_RUNNER") {
+			delAgy = true
+		}
+		if strings.Contains(cmd, "gh variable delete CLAUDE_RUNNER") {
+			delClaude = true
+		}
+	}
+	if !delAgy || !delClaude {
+		t.Errorf("Remove should delete ANTIGRAVITY_RUNNER (%v) and CLAUDE_RUNNER (%v); runs:\n%s",
+			delAgy, delClaude, strings.Join(fxRem.runs, "\n"))
+	}
+}
+
 func TestSelectRunnerAssetBodyFallback(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	rel := gh.Release{

@@ -294,8 +294,12 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	}
 
 	setReviewRunner := repoInfo.Private
+	setPublicModelRunners := !repoInfo.Private
 	if opts.SetReviewRunner != nil {
 		setReviewRunner = *opts.SetReviewRunner
+		if !*opts.SetReviewRunner {
+			setPublicModelRunners = false
+		}
 	}
 
 	st := term.ForWriter(out)
@@ -319,6 +323,9 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		fmt.Fprintf(out, "%s LaunchDaemon:      %s\n", tag, plistPath)
 		fmt.Fprintf(out, "%s Daily disk prune:  %v (%s)\n", tag, installPrune, m.prunePlistPath())
 		fmt.Fprintf(out, "%s Set REVIEW_RUNNER: %v (after runner is online)\n", tag, setReviewRunner)
+		if setPublicModelRunners {
+			fmt.Fprintf(out, "%s Set model vars:    ANTIGRAVITY_RUNNER, CLAUDE_RUNNER (same-repo only; Prepare/Verdict stay on ubuntu-latest)\n", tag)
+		}
 		fmt.Fprintf(out, "\n%s\n%s", st.Dim("--- "+plistPath+" ---"), plistContent)
 		return nil
 	}
@@ -508,12 +515,20 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		)
 	}
 
-	// 11. Runner is online: set REVIEW_RUNNER if requested.
+	// 11. Runner is online: set REVIEW_RUNNER (private repos) or model-only runner vars (public repos).
 	if setReviewRunner {
 		labelsJSON, _ := json.Marshal(labels)
 		step("Setting repo variable REVIEW_RUNNER=%s...", string(labelsJSON))
 		if err := m.GH.SetVariable(ctx, opts.Repo, "REVIEW_RUNNER", string(labelsJSON)); err != nil {
 			return fmt.Errorf("runner is online, but setting REVIEW_RUNNER failed: %w", err)
+		}
+	} else if setPublicModelRunners {
+		labelsJSON, _ := json.Marshal(labels)
+		for _, varName := range []string{"ANTIGRAVITY_RUNNER", "CLAUDE_RUNNER"} {
+			step("Setting repo variable %s=%s...", varName, string(labelsJSON))
+			if err := m.GH.SetVariable(ctx, opts.Repo, varName, string(labelsJSON)); err != nil {
+				return fmt.Errorf("runner is online, but setting %s failed: %w", varName, err)
+			}
 		}
 	}
 
@@ -680,18 +695,20 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 		}
 	}
 
-	// Step 3: Delete REVIEW_RUNNER if it still holds the labels `add` wrote for this runner.
+	// Step 3: Delete runner variables if they still hold the labels `add` wrote for this runner.
 	vars, err := m.GH.Variables(ctx, opts.Repo)
 	if err != nil {
 		return fmt.Errorf("read repository variables on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 	}
-	if current, exists := vars["REVIEW_RUNNER"]; exists {
-		armJSON, _ := json.Marshal(RunnerLabels(runnerName, "arm64"))
-		x64JSON, _ := json.Marshal(RunnerLabels(runnerName, "amd64"))
-		if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
-			fmt.Fprintf(out, "%s Deleting REVIEW_RUNNER variable on %s...\n", st.Cyan("->"), opts.Repo)
-			if err := m.GH.DeleteVariable(ctx, opts.Repo, "REVIEW_RUNNER"); err != nil {
-				return fmt.Errorf("delete REVIEW_RUNNER on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
+	armJSON, _ := json.Marshal(RunnerLabels(runnerName, "arm64"))
+	x64JSON, _ := json.Marshal(RunnerLabels(runnerName, "amd64"))
+	for _, varName := range []string{"REVIEW_RUNNER", "ANTIGRAVITY_RUNNER", "CLAUDE_RUNNER"} {
+		if current, exists := vars[varName]; exists {
+			if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
+				fmt.Fprintf(out, "%s Deleting %s variable on %s...\n", st.Cyan("->"), varName, opts.Repo)
+				if err := m.GH.DeleteVariable(ctx, opts.Repo, varName); err != nil {
+					return fmt.Errorf("delete %s on %s (re-run `gaffer runner remove %s` once fixed): %w", varName, opts.Repo, opts.Repo, err)
+				}
 			}
 		}
 	}

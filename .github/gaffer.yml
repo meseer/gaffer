@@ -1,0 +1,8 @@
+# Gaffer repository configuration (dogfooded by .github/workflows/self-review.yml).
+review:
+  backends: [antigravity, claude]
+  high_risk:
+    - "modules/*"
+    - "internal/macos/*"
+    - "internal/plugins/*"
+    - "internal/cli/auth.go"

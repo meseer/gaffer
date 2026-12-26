@@ -175,13 +175,24 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 
 		if vars, err := client.Variables(ctx, repo); err == nil {
 			if v, exists := vars["REVIEW_RUNNER"]; exists {
-				if err := checkReviewRunnerMatch(v, repoRunners); err != nil {
+				if err := checkReviewRunnerMatch("REVIEW_RUNNER", v, repoRunners); err != nil {
 					check("REVIEW_RUNNER var", err, "")
 				} else {
 					check("REVIEW_RUNNER var", nil, v)
 				}
+			} else if vars["ANTIGRAVITY_RUNNER"] != "" || vars["CLAUDE_RUNNER"] != "" {
+				check("REVIEW_RUNNER var", nil, "unset (Prepare/Verdict on ubuntu-latest; model vars set)")
 			} else {
 				warn("REVIEW_RUNNER var", "unset (Prepare/Verdict will run on ubuntu-latest)")
+			}
+			for _, varName := range []string{"ANTIGRAVITY_RUNNER", "CLAUDE_RUNNER"} {
+				if v, exists := vars[varName]; exists {
+					if err := checkReviewRunnerMatch(varName, v, repoRunners); err != nil {
+						check(varName+" var", err, "")
+					} else {
+						check(varName+" var", nil, v)
+					}
+				}
 			}
 		}
 
@@ -200,7 +211,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 	return nil
 }
 
-func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
+func checkReviewRunnerMatch(varName, raw string, runners []gh.RunnerInfo) error {
 	var single string
 	if err := json.Unmarshal([]byte(raw), &single); err == nil {
 		// GitHub-hosted label like "ubuntu-latest" needs no self-hosted match.
@@ -210,10 +221,10 @@ func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
 	}
 	var wantLabels []string
 	if err := json.Unmarshal([]byte(raw), &wantLabels); err != nil {
-		return fmt.Errorf("invalid JSON in REVIEW_RUNNER (%q): %w", raw, err)
+		return fmt.Errorf("invalid JSON in %s (%q): %w", varName, raw, err)
 	}
 	if len(wantLabels) == 0 {
-		return fmt.Errorf("REVIEW_RUNNER is empty")
+		return fmt.Errorf("%s is empty", varName)
 	}
 	needsSelfHosted := false
 	for _, l := range wantLabels {
@@ -244,7 +255,7 @@ func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no online runner matches REVIEW_RUNNER=%s", raw)
+	return fmt.Errorf("no online runner matches %s=%s", varName, raw)
 }
 
 var (

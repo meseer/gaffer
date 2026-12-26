@@ -29,8 +29,8 @@ jobs:
   review:
     uses: meseer/gaffer/.github/workflows/review.yml@v0
     with:
-      # Public repo with no self-hosted Mac runner: review on GitHub-hosted Claude Actions.
-      backends: '["claude"]'
+      # Model routing and extra high-risk globs live in .github/gaffer.yml;
+      # keep modules/* explicit here too for belt-and-suspenders coverage.
       high_risk_globs: |
         modules/*
     secrets:
