@@ -31,11 +31,18 @@ Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHu
 ```bash
 gh secret set GAFFER_APP_ID --body "<Client ID or App ID>" --repo <owner/repo>
 gh secret set GAFFER_APP_PRIVATE_KEY --repo <owner/repo> < /path/to/gaffer.private-key.pem
+
+# Optional (recommended): also set a plain repo variable with the App's bot login
+# so prior App comments remain recognized on fallback or Dependabot runs (which receive no secrets):
+gh variable set GAFFER_BOT_LOGIN --body "<app-slug>[bot]" --repo <owner/repo>
 ```
+
+> **Release requirement:** Passing `GAFFER_APP_ID` and `GAFFER_APP_PRIVATE_KEY` in a caller workflow requires a `gaffer` release that declares those secrets (`v0.2.0+` / updated `@v0`). GitHub rejects undeclared secrets on older pinned refs with `startup_failure`.
 
 ## How `gaffer` uses it
 
-- Trusted write/API jobs (`Prepare`, `Verdict`, `Retry`, `Due`, `Gather`, `Publish`) call `actions/github-token`, which mints a short-lived installation token via `actions/create-github-app-token` and automatically revokes it when the job finishes.
+- Trusted write/API jobs (`Prepare`, `Verdict`, `Retry`, `Due`, `Gather`, `Publish`) call `actions/github-token`, which mints a short-lived installation token via `actions/create-github-app-token` downscoped to only the permissions that job needs (`permission-*`), and automatically revokes it when the job finishes.
+- **Graceful fallback:** If minting the App token fails (revoked key, missing installation, pending permission change), `actions/github-token` emits a warning and falls back to `GITHUB_TOKEN` (`github-actions[bot]`) rather than blocking reviews.
 - **AI model jobs (`Antigravity`, `Codex`, `Claude`) never receive the App key or installation token.**
 - Both `review` (`context.sh`, `review-prepare`) and `steward` (`sources/github.py`, `trackers/github.py`) trust comments from both `github-actions[bot]` and `<app-slug>[bot]` (`GAFFER_BOT_LOGIN`) so migrating an existing repository preserves full review and steward history.
 - When `GAFFER_APP_ID` or `GAFFER_APP_PRIVATE_KEY` is unset, every workflow falls back automatically to `GITHUB_TOKEN`.

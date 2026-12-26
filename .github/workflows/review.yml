@@ -141,6 +141,11 @@ jobs:
           app_id: ${{ secrets.GAFFER_APP_ID }}
           private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
           fallback_token: ${{ github.token }}
+          fallback_bot_login: ${{ vars.GAFFER_BOT_LOGIN }}
+          permission_contents: read
+          permission_pull_requests: read
+          permission_issues: read
+          permission_statuses: write
 
       # Always judge the PR against main's rules and docs, never the PR's own edits to them.
       - name: Check out trusted docs and review config from main
@@ -163,7 +168,7 @@ jobs:
         id: prep
         uses: meseer/gaffer/actions/review-prepare@v0
         env:
-          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
           GAFFER_BOT_LOGIN: ${{ steps.gh_token.outputs.bot_login }}
         with:
           number: ${{ env.NUMBER }}
@@ -197,6 +202,7 @@ jobs:
       - name: Report prepare failure on commit status
         if: failure() && steps.prep.outputs.head != ''
         env:
+          GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
           HEAD: ${{ steps.prep.outputs.head }}
           STATUS_CONTEXT: ${{ inputs.status_context }}
         run: |
@@ -522,11 +528,15 @@ jobs:
           app_id: ${{ secrets.GAFFER_APP_ID }}
           private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
           fallback_token: ${{ github.token }}
+          fallback_bot_login: ${{ vars.GAFFER_BOT_LOGIN }}
+          permission_pull_requests: write
+          permission_issues: write
+          permission_statuses: write
 
       - name: Post verdict or record cooldown
         uses: meseer/gaffer/actions/review-verdict@v0
         env:
-          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
         with:
           number: ${{ needs.context.outputs.number }}
           head: ${{ needs.context.outputs.head }}

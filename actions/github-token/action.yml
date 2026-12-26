@@ -1,5 +1,5 @@
 name: Gaffer GitHub Token
-description: Mint a short-lived GitHub App installation token (`gaffer[bot]`) when GAFFER_APP_ID and GAFFER_APP_PRIVATE_KEY are configured, or fall back seamlessly to GITHUB_TOKEN (`github-actions[bot]`).
+description: Mint a short-lived, least-privilege GitHub App installation token (`gaffer[bot]`) when GAFFER_APP_ID and GAFFER_APP_PRIVATE_KEY are configured, or fall back seamlessly to GITHUB_TOKEN (`github-actions[bot]`).
 
 inputs:
   app_id:
@@ -11,16 +11,42 @@ inputs:
     required: false
     default: ''
   fallback_token:
-    description: Fallback token (typically github.token) when no GitHub App is configured
+    description: Fallback token (typically github.token) when no GitHub App is configured or minting fails
     required: true
+  fallback_bot_login:
+    description: Optional plain bot login (e.g. gaffer[bot] from vars.GAFFER_BOT_LOGIN) so prior App comments stay recognized during fallback or Dependabot runs
+    required: false
+    default: ''
+  permission_contents:
+    description: Optional contents permission level (read|write) for the App token
+    required: false
+    default: ''
+  permission_pull_requests:
+    description: Optional pull-requests permission level (read|write) for the App token
+    required: false
+    default: ''
+  permission_issues:
+    description: Optional issues permission level (read|write) for the App token
+    required: false
+    default: ''
+  permission_statuses:
+    description: Optional statuses permission level (read|write) for the App token
+    required: false
+    default: ''
+  permission_actions:
+    description: Optional actions permission level (read|write) for the App token
+    required: false
+    default: ''
 
 outputs:
   token:
-    description: Installation access token if GitHub App is configured, else fallback_token
+    description: Installation access token if GitHub App is configured and minted, else fallback_token
     value: ${{ steps.app.outputs.token || inputs.fallback_token }}
   bot_login:
     description: Expected GitHub bot login (e.g. gaffer[bot] or github-actions[bot])
-    value: ${{ steps.app.outputs.app-slug != '' && format('{0}[bot]', steps.app.outputs.app-slug) || 'github-actions[bot]' }}
+    value: >-
+      ${{ steps.app.outputs.app-slug != '' && format('{0}[bot]', steps.app.outputs.app-slug) ||
+          inputs.fallback_bot_login || 'github-actions[bot]' }}
 
 runs:
   using: composite
@@ -28,8 +54,20 @@ runs:
     - name: Mint GitHub App installation token
       id: app
       if: inputs.app_id != '' && inputs.private_key != ''
+      continue-on-error: true
       uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
       with:
         client-id: ${{ startsWith(inputs.app_id, 'Iv') && inputs.app_id || '' }}
         app-id: ${{ !startsWith(inputs.app_id, 'Iv') && inputs.app_id || '' }}
         private-key: ${{ inputs.private_key }}
+        permission-contents: ${{ inputs.permission_contents }}
+        permission-pull-requests: ${{ inputs.permission_pull_requests }}
+        permission-issues: ${{ inputs.permission_issues }}
+        permission-statuses: ${{ inputs.permission_statuses }}
+        permission-actions: ${{ inputs.permission_actions }}
+
+    - name: Warn on GitHub App token fallback
+      if: inputs.app_id != '' && inputs.private_key != '' && steps.app.outputs.token == ''
+      shell: bash
+      run: |
+        echo "::warning::Failed to mint GitHub App installation token (check GAFFER_APP_ID, GAFFER_APP_PRIVATE_KEY, and App installation/permissions); falling back to GITHUB_TOKEN (github-actions[bot])."

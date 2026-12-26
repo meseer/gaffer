@@ -45,9 +45,14 @@ jobs:
           app_id: ${{ secrets.GAFFER_APP_ID }}
           private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
           fallback_token: ${{ github.token }}
+          fallback_bot_login: ${{ vars.GAFFER_BOT_LOGIN }}
+          permission_contents: read
+          permission_actions: write
+          permission_statuses: write
+          permission_pull_requests: read
 
       - uses: meseer/gaffer/actions/review-retry@v0
         env:
-          GH_TOKEN: ${{ steps.gh_token.outputs.token }}
+          GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
         with:
           status_context: ${{ inputs.status_context }}
