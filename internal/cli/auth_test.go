@@ -58,9 +58,7 @@ func TestExtractClaudeOAuthTokenHandlesANSIAndPTYWrap(t *testing.T) {
 		t.Fatalf("extractClaudeOAuthToken(wrapped) = %q, want %q", got, tok)
 	}
 
-	// S2: Unwrapped full token directly followed by a one-word line ("Done") must NOT append "Done"
-	// (test with a token of length 80? Wait: >=72 cols would try to join unless there's whitespace or non-token chars;
-	// here we test a 90-char token followed by a blank line or a sentence, plus a 60-col wrapped token rejected cleanly).
+	// Unwrapped full token followed by a blank line and trailing text stays exact.
 	withBlankAndWord := "Opening browser...\n" + tok + "\n\nDone\n"
 	if got := extractClaudeOAuthToken(withBlankAndWord); got != tok {
 		t.Fatalf("extractClaudeOAuthToken(withBlankAndWord) = %q, want %q", got, tok)

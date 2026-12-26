@@ -68,6 +68,7 @@ class ClaudeGateTests(unittest.TestCase):
     def test_allows_safe_git_and_blocks_output_noindex_and_shell_meta(self):
         for ok_cmd in (
             "git diff main..HEAD",
+            "git diff --stat=200 main..HEAD",
             "git log -n 5 --oneline",
             "git show HEAD:src.txt",
             "git blame src.txt",
@@ -80,6 +81,7 @@ class ClaudeGateTests(unittest.TestCase):
             "git diff --output=local.txt",
             f"git blame --contents={self.outside / 'secret.txt'} src.txt",
             f"git blame --ignore-revs-file={self.outside / 'secret.txt'} src.txt",
+            f"git blame -S {self.outside / 'secret.txt'} src.txt",
             f"git diff -O{self.outside / 'secret.txt'}",
             f"git diff -O {self.outside / 'secret.txt'}",
             f"git diff --no-index {self.outside / 'secret.txt'} /dev/null",

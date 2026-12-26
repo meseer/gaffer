@@ -78,8 +78,23 @@ ALLOWED_GIT_BOOL_FLAGS = frozenset({
     "--check",
 })
 
+BLAME_BOOL_FLAGS = frozenset({
+    "-w",
+    "-M",
+    "-e",
+    "-s",
+    "-b",
+    "--ignore-space-change",
+    "--ignore-all-space",
+    "--porcelain",
+    "--line-porcelain",
+    "--show-email",
+})
+BLAME_VALUE_FLAGS = frozenset({"-L", "--date", "--abbrev"})
+
 # Value-taking git flags allowed only when their argument cannot be a host file path.
 NUMERIC_GIT_FLAGS = frozenset({"-n", "--max-count", "-U", "--unified", "--skip", "--abbrev"})
+STAT_WIDTH_RE = re.compile(r"^\d+(?:,\d+){0,2}$")
 LINE_RANGE_FLAGS = frozenset({"-L"})
 STRING_GIT_FLAGS = frozenset({
     "--format",
@@ -120,6 +135,10 @@ def has_parent_traversal(path_str: str) -> bool:
 
 
 def _validate_flag_value(flag: str, val: str) -> str | None:
+    if flag == "--stat":
+        if not STAT_WIDTH_RE.fullmatch(val):
+            return f"Git option --stat expects numeric width(s) like 200 (got {val!r})."
+        return None
     if flag in NUMERIC_GIT_FLAGS:
         if not DIGITS_RE.fullmatch(val):
             return f"Git option {flag} expects a non-negative integer (got {val!r})."
@@ -155,6 +174,8 @@ def validate_readonly_git(tokens: list[str], root: str | None = None) -> str | N
         return "Only single sandboxed read-only git (diff, log, show, blame) commands are allowed in review."
 
     subcmd = tokens[1]
+    bool_flags = BLAME_BOOL_FLAGS if subcmd == "blame" else ALLOWED_GIT_BOOL_FLAGS
+    value_flags = BLAME_VALUE_FLAGS if subcmd == "blame" else ALLOWED_GIT_VALUE_FLAGS
     after_dashdash = False
     i = 2
     while i < len(tokens):
@@ -178,7 +199,7 @@ def validate_readonly_git(tokens: list[str], root: str | None = None) -> str | N
                 continue
 
             # Attached short value flags like `-n10`, `-U3`, `-L1,20`.
-            if len(tok) > 2 and tok[:2] in ("-n", "-U", "-L"):
+            if len(tok) > 2 and tok[:2] in ("-n", "-U", "-L") and tok[:2] in value_flags:
                 err = _validate_flag_value(tok[:2], tok[2:])
                 if err:
                     return err
@@ -187,19 +208,25 @@ def validate_readonly_git(tokens: list[str], root: str | None = None) -> str | N
 
             if "=" in tok:
                 flag, val = tok.split("=", 1)
-                if flag not in ALLOWED_GIT_VALUE_FLAGS:
-                    return f"Git option {flag!r} is not allowed in read-only review."
+                if flag == "--stat" and subcmd != "blame":
+                    err = _validate_flag_value(flag, val)
+                    if err:
+                        return err
+                    i += 1
+                    continue
+                if flag not in value_flags:
+                    return f"Git option {flag!r} is not allowed for git {subcmd} in read-only review."
                 err = _validate_flag_value(flag, val)
                 if err:
                     return err
                 i += 1
                 continue
 
-            if tok in ALLOWED_GIT_BOOL_FLAGS:
+            if tok in bool_flags:
                 i += 1
                 continue
 
-            if tok in ALLOWED_GIT_VALUE_FLAGS:
+            if tok in value_flags:
                 if i + 1 >= len(tokens):
                     return f"Git option {tok!r} requires a value."
                 err = _validate_flag_value(tok, tokens[i + 1])
@@ -208,7 +235,7 @@ def validate_readonly_git(tokens: list[str], root: str | None = None) -> str | N
                 i += 2
                 continue
 
-            return f"Git option {tok!r} is not allowed in read-only review."
+            return f"Git option {tok!r} is not allowed for git {subcmd} in read-only review."
 
         err = _validate_positional_arg(tok, root)
         if err:
