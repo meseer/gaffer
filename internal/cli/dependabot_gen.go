@@ -318,22 +318,35 @@ func workflowHasPRTrigger(text string) bool {
 		}
 		indent := len(cleaned) - len(strings.TrimLeft(cleaned, " "))
 		if indent == 0 {
-			if strings.HasPrefix(trimmed, "on:") {
-				rest := strings.TrimSpace(strings.TrimPrefix(trimmed, "on:"))
-				if rest == "" {
-					inOn = true
-					childIndent = -1
-					continue
+			// F3: accept same-column list items (`- push`) directly under `on:`.
+			if inOn && (strings.HasPrefix(trimmed, "- ") || trimmed == "-") {
+				if childIndent < 0 {
+					childIndent = 0
 				}
-				if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
-					for _, part := range strings.Split(rest[1:len(rest)-1], ",") {
-						if isPREvent(part) {
-							return true
-						}
+				if childIndent == 0 && len(trimmed) > 2 && isPREvent(trimmed[2:]) {
+					return true
+				}
+				continue
+			}
+			if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+				key := strings.ToLower(unquoteYAML(trimmed[:colon]))
+				if key == "on" {
+					rest := strings.TrimSpace(trimmed[colon+1:])
+					if rest == "" {
+						inOn = true
+						childIndent = -1
+						continue
 					}
-					return false
+					if strings.HasPrefix(rest, "[") && strings.HasSuffix(rest, "]") {
+						for _, part := range strings.Split(rest[1:len(rest)-1], ",") {
+							if isPREvent(part) {
+								return true
+							}
+						}
+						return false
+					}
+					return isPREvent(rest)
 				}
-				return isPREvent(rest)
 			}
 			if inOn {
 				// Reached the next top-level key (e.g. permissions:, jobs:).
@@ -390,7 +403,8 @@ func ExtractDependabotLabels(text string) []string {
 		}
 		indent := len(cleaned) - len(strings.TrimLeft(cleaned, " "))
 		if inLabels {
-			if indent > labelsIndent && strings.HasPrefix(trimmed, "- ") {
+			// F3: YAML allows sequence items at the same indentation as `labels:` (`indent >= labelsIndent`).
+			if indent >= labelsIndent && strings.HasPrefix(trimmed, "- ") {
 				add(strings.TrimSpace(trimmed[2:]))
 				continue
 			}

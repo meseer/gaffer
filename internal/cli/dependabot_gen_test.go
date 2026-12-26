@@ -21,6 +21,8 @@ func TestDetectWorkflowNames(t *testing.T) {
 	files := map[string]string{
 		"ci.yml":               "name: CI\non:\n  pull_request:\n",
 		"codeql.yml":           "name: CodeQL\non:\n  push:\n",
+		"quoted-on.yml":        "name: Quoted On\n\"on\":\n  pull_request:\n",
+		"col0-list-on.yml":     "name: Col0 List\non:\n- push\n- pull_request\n",
 		"deploy.yml":           "name: 'Deploy: Prod'\non:\n  pull_request:\n",
 		"invite.yml":           "name: Invite\non:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: string\n",
 		"reusable.yml":         "name: Reusable Only\non:\n  workflow_call:\n",
@@ -36,12 +38,12 @@ func TestDetectWorkflowNames(t *testing.T) {
 	}
 
 	got := DetectWorkflowNames(dir)
-	want := []string{"Review", "CI", "CodeQL", "Deploy: Prod"}
+	want := []string{"Review", "CI", "CodeQL", "Col0 List", "Deploy: Prod", "Quoted On"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("DetectWorkflowNames = %v, want %v", got, want)
 	}
 	list := FormatYAMLStringList(got)
-	if list != "[Review, CI, CodeQL, 'Deploy: Prod']" {
+	if list != "[Review, CI, CodeQL, Col0 List, 'Deploy: Prod', Quoted On]" {
 		t.Fatalf("FormatYAMLStringList = %q", list)
 	}
 }
@@ -128,9 +130,13 @@ updates:
     labels:
       - Dependencies
       - 'npm-deps'
+  - package-ecosystem: gomod
+    directory: /
+    labels:
+    - same-indent-label
 `
 	got := ExtractDependabotLabels(yml)
-	want := "automated|dependencies|npm-deps"
+	want := "automated|dependencies|npm-deps|same-indent-label"
 	if strings.Join(got, "|") != want {
 		t.Fatalf("ExtractDependabotLabels = %v, want %q", got, want)
 	}
@@ -200,7 +206,11 @@ func TestEnableDependabotOpensCleanPRAndCreatesMissingLabels(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "go.mod"), []byte("module example.test/app\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGit(work, "add", "go.mod")
+	// F1: ignore CLAUDE.md in .gitignore to verify auto-PR skips gitignored files instead of failing git add.
+	if err := os.WriteFile(filepath.Join(work, ".gitignore"), []byte("CLAUDE.md\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(work, "add", "go.mod", ".gitignore")
 	runGit(work, "commit", "-m", "initial")
 	runGit(work, "remote", "add", "origin", bare)
 	runGit(work, "push", "-u", "origin", "main")
@@ -246,6 +256,12 @@ func TestEnableDependabotOpensCleanPRAndCreatesMissingLabels(t *testing.T) {
 	if strings.Contains(string(showOut), "wip.txt") {
 		t.Errorf("wip.txt leaked into auto-PR branch:\n%s", string(showOut))
 	}
+	if strings.Contains(string(showOut), "CLAUDE.md") {
+		t.Errorf("F1: gitignored CLAUDE.md must not be staged into auto-PR branch:\n%s", string(showOut))
+	}
+	if !strings.Contains(out.String(), "(ignored by .gitignore)") {
+		t.Errorf("F1: expected skip log for ignored CLAUDE.md:\n%s", out.String())
+	}
 
 	// 3. Missing `dependencies` label was created on GitHub, and PR URL was printed.
 	createdLabel := false
@@ -259,5 +275,21 @@ func TestEnableDependabotOpensCleanPRAndCreatesMissingLabels(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Opened PR: https://github.com/meseer/demo/pull/42") {
 		t.Errorf("expected opened PR URL in output:\n%s", out.String())
+	}
+
+	// 4. F2: Re-running before the first PR merges reuses the open PR without pushing a duplicate branch.
+	out.Reset()
+	hx.ghCalls = nil
+	hx.ghOut["pr list"] = "https://github.com/meseer/demo/pull/42\n"
+	if err := app.Run(context.Background(), []string{"enable", "dependabot", "--dir", work}); err != nil {
+		t.Fatalf("second enable dependabot failed: %v\nOut:\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Open PR already exists: https://github.com/meseer/demo/pull/42") {
+		t.Errorf("F2: expected existing PR reuse message, got:\n%s", out.String())
+	}
+	for _, call := range hx.ghCalls {
+		if strings.HasPrefix(call, "pr create") {
+			t.Errorf("F2: must not call gh pr create when an open PR already exists; calls=%v", hx.ghCalls)
+		}
 	}
 }

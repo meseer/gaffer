@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -197,7 +198,19 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 		a.ensureDependabotLabels(ctx, client, tmpWT, repo, !opts.DependabotMergeOnly, false)
 	}
 
-	porcelain, err := a.Exec.Output(ctx, "git", "-C", tmpWT, "status", "--porcelain")
+	// F1: drop paths ignored by .gitignore / global excludes (e.g. CLAUDE.md, AGENTS.md)
+	// before staging so one ignored optional file never aborts enable/onboard.
+	staged := filterGitIgnored(ctx, a.Exec, tmpWT, written, a.Out)
+	if len(staged) == 0 {
+		if len(written) == 0 {
+			fmt.Fprintf(a.Out, "%s %s is already up to date on %s (no PR needed)\n", st.Green("✓"), repo, defaultBranch)
+		} else {
+			fmt.Fprintf(a.Out, "%s All generated files on %s are ignored by .gitignore (no PR needed)\n", st.Yellow("!"), repo)
+		}
+		return nil
+	}
+
+	porcelain, err := a.Exec.Output(ctx, "git", "-C", tmpWT, "status", "--porcelain", "--untracked-files=normal")
 	if err != nil {
 		return fmt.Errorf("check temporary worktree status: %w", err)
 	}
@@ -209,21 +222,26 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 	modSlug := strings.Join(opts.Modules, "-")
 	branch := "gaffer/enable-" + modSlug
 	if existing, _ := a.Exec.Output(ctx, "git", "-C", repoRoot, "ls-remote", "--heads", "origin", branch); strings.TrimSpace(existing) != "" {
+		// F2: if an open PR already exists for this branch, reuse it rather than opening a duplicate PR.
+		if openURL, err := a.Exec.Output(ctx, "gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url"); err == nil {
+			if existingURL := strings.TrimSpace(openURL); existingURL != "" {
+				fmt.Fprintf(a.Out, "%s Open PR already exists: %s (skipping duplicate PR)\n", st.Green("✓"), existingURL)
+				return nil
+			}
+		}
 		branch = fmt.Sprintf("%s-%d", branch, time.Now().Unix())
 	}
 
 	title := fmt.Sprintf("Enable gaffer %s", strings.Join(opts.Modules, ", "))
 	var bodyLines []string
 	bodyLines = append(bodyLines, fmt.Sprintf("Generated automatically by `gaffer enable %s`.", strings.Join(opts.Modules, ",")))
-	if len(written) > 0 {
-		bodyLines = append(bodyLines, "", "### Files")
-		for _, rel := range written {
-			bodyLines = append(bodyLines, "- `"+filepath.ToSlash(rel)+"`")
-		}
+	bodyLines = append(bodyLines, "", "### Files")
+	for _, rel := range staged {
+		bodyLines = append(bodyLines, "- `"+filepath.ToSlash(rel)+"`")
 	}
 	body := strings.Join(bodyLines, "\n") + "\n"
 
-	addArgs := append([]string{"-C", tmpWT, "add", "--"}, written...)
+	addArgs := append([]string{"-C", tmpWT, "add", "--"}, staged...)
 	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
 		"git", addArgs...); err != nil {
 		return fmt.Errorf("stage generated files: %w", err)
@@ -249,6 +267,44 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 	}
 	fmt.Fprintf(a.Out, "%s Opened PR: %s (working tree left clean)\n", st.Green("✓"), strings.TrimSpace(prURL))
 	return nil
+}
+
+// filterGitIgnored removes any paths in written that git considers ignored in dir
+// (via repo .gitignore or global excludesFile) and logs a skip line for each.
+func filterGitIgnored(ctx context.Context, execRunner executil.Runner, dir string, written []string, out io.Writer) []string {
+	if len(written) == 0 {
+		return nil
+	}
+	var stdout bytes.Buffer
+	stdin := strings.Join(written, "\x00") + "\x00"
+	// git check-ignore exits 1 when none of the paths are ignored; inspect stdout regardless.
+	_ = execRunner.Run(ctx, executil.RunOptions{
+		Stdin:  strings.NewReader(stdin),
+		Stdout: &stdout,
+		Stderr: io.Discard,
+	}, "git", "-C", dir, "check-ignore", "--stdin", "-z")
+	if stdout.Len() == 0 {
+		return written
+	}
+	ignored := map[string]bool{}
+	for _, entry := range strings.Split(stdout.String(), "\x00") {
+		if p := filepath.ToSlash(strings.TrimSpace(entry)); p != "" {
+			ignored[p] = true
+		}
+	}
+	if len(ignored) == 0 {
+		return written
+	}
+	st := term.ForWriter(out)
+	var kept []string
+	for _, rel := range written {
+		if ignored[filepath.ToSlash(rel)] {
+			fmt.Fprintf(out, "%s  %s %s\n", st.Yellow("skip"), rel, st.Dim("(ignored by .gitignore)"))
+			continue
+		}
+		kept = append(kept, rel)
+	}
+	return kept
 }
 
 // ensureDependabotLabels ensures every label referenced by .github/dependabot.yml exists on GitHub
