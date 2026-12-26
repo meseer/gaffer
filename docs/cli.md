@@ -4,6 +4,18 @@ A zero-dependency Go CLI for onboarding repositories to `meseer/gaffer`, managin
 
 ## Install
 
+### Homebrew (recommended)
+
+```bash
+brew install meseer/tap/gaffer
+```
+
+Upgrade later with `brew upgrade gaffer`. The formula lives in [`meseer/homebrew-tap`](https://github.com/meseer/homebrew-tap) (`Formula/gaffer.rb`) and points at the prebuilt release tarballs (`darwin/arm64`, `darwin/amd64`, `linux/amd64`) using the checksums published in each release's `SHA256SUMS.txt` (updated in the tap repo when cutting a new release).
+
+### Prebuilt release tarballs
+
+Cross-platform release archives (`darwin/arm64`, `darwin/amd64`, `linux/amd64`) plus `SHA256SUMS.txt` are published automatically on GitHub Releases whenever a semver tag (`v0.1.0`, `v0.1.0-rc1`, ...) is pushed via `.github/workflows/release-cli.yml`.
+
 ### From source
 
 ```bash
@@ -11,10 +23,6 @@ git clone https://github.com/meseer/gaffer.git
 cd gaffer
 go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 ```
-
-### Prebuilt release tarballs
-
-Cross-platform release archives (`darwin/arm64`, `darwin/amd64`, `linux/amd64`) plus `SHA256SUMS.txt` are published automatically on GitHub Releases whenever a semver tag (`v0.1.0`, `v0.1.0-rc1`, ...) is pushed via `.github/workflows/release-cli.yml`. A Homebrew tap (`meseer/homebrew-tap`) will be added and documented here once `v0.1.0` is released and verified.
 
 ## Commands
 

@@ -18,7 +18,10 @@ Shared agent automation, adversarial PR review workflows, and onboarding CLI for
 ### Option 1: Single-command onboarding via `gaffer` CLI (recommended)
 
 ```bash
-# Build/install from source (see docs/cli.md for prebuilt release tarballs):
+# Install via Homebrew (macOS / Linux):
+brew install meseer/tap/gaffer
+
+# Or build from source:
 go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 
 # From inside any repository checkout:
