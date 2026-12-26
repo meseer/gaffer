@@ -279,3 +279,16 @@ func (c Client) RepoHasFile(ctx context.Context, repo, path string) bool {
 	_, err := c.Exec.Output(ctx, "gh", "api", "repos/"+repo+"/contents/"+path, "--jq", ".type")
 	return err == nil
 }
+
+// OwnerType returns "Organization" or "User" for a GitHub repository owner.
+func (c Client) OwnerType(ctx context.Context, owner string) (string, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" || strings.ContainsAny(owner, "/\\ ") {
+		return "", fmt.Errorf("invalid owner %q", owner)
+	}
+	out, err := c.Exec.Output(ctx, "gh", "api", "users/"+owner, "--jq", ".type")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}

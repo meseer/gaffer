@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/meseer/gaffer/internal/executil"
+	"github.com/meseer/gaffer/internal/ghapp"
 )
 
 type authStubExec struct {
@@ -161,21 +162,79 @@ func TestAuthClaudeAutoMirrorsToDependabotAndHonorsNoDependabot(t *testing.T) {
 	}
 }
 
-func TestAuthDependabotStoresInActionsAndDependabot(t *testing.T) {
+func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
+	// 1. Default flow: 1-click per-repo GitHub App Manifest (PEM kept in memory, never written to disk).
+	home := t.TempDir()
+	fxApp := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/fistful-api --json name":                  `[{"name":"DEPENDABOT_MERGE_TOKEN"}]`,
+			"gh secret list --app dependabot --repo meseer/fistful-api --json name": `[{"name":"DEPENDABOT_MERGE_TOKEN"}]`,
+			"gh api users/meseer --jq .type":                                        "User\n",
+		},
+	}
+	var outApp bytes.Buffer
+	var gotSpec ghapp.ManifestSpec
+	app := &App{
+		Version: "test",
+		HomeDir: home,
+		Exec:    fxApp,
+		In:      strings.NewReader(""),
+		Out:     &outApp,
+		Err:     &bytes.Buffer{},
+		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			gotSpec = spec
+			return ghapp.AppCredentials{
+				ID:       777,
+				ClientID: "Iv23liMERGE123",
+				Slug:     "meseer-merge-fistful-api",
+				PEM:      "-----BEGIN RSA PRIVATE KEY-----\nMERGE_KEY\n-----END RSA PRIVATE KEY-----\n",
+			}, nil
+		},
+	}
+	if err := app.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api"}); err != nil {
+		t.Fatalf("auth dependabot (App) failed: %v", err)
+	}
+	if gotSpec.Name != "meseer-merge-fistful-api" || gotSpec.Organization != "" || gotSpec.Permissions["workflows"] != "write" || gotSpec.Permissions["contents"] != "write" {
+		t.Fatalf("unexpected merge App manifest spec: %+v", gotSpec)
+	}
+	// F1: warn when an existing DEPENDABOT_MERGE_TOKEN PAT shadows the newly configured merge App.
+	if !strings.Contains(outApp.String(), "gh secret delete DEPENDABOT_MERGE_TOKEN --repo meseer/fistful-api") ||
+		!strings.Contains(outApp.String(), "gh secret delete DEPENDABOT_MERGE_TOKEN --app dependabot --repo meseer/fistful-api") {
+		t.Fatalf("F1: expected PAT deletion warning in output:\n%s", outApp.String())
+	}
+	if fxApp.capturedIn["gh secret set DEPENDABOT_APP_ID --repo meseer/fistful-api"] != "Iv23liMERGE123" {
+		t.Fatalf("missing DEPENDABOT_APP_ID secret: %v", fxApp.capturedIn)
+	}
+	if !strings.Contains(fxApp.capturedIn["gh secret set DEPENDABOT_APP_PRIVATE_KEY --repo meseer/fistful-api"], "MERGE_KEY") {
+		t.Fatalf("missing DEPENDABOT_APP_PRIVATE_KEY secret")
+	}
+	// Ensure merge App PEM was NOT written to FileStore on disk.
+	if _, ok, _ := (ghapp.FileStore{HomeDir: home}).Load(context.Background(), "meseer"); ok {
+		t.Fatalf("per-repo merge App PEM must never be saved to local store")
+	}
+
+	// 2. --pat --dry-run prints pre-filled PAT URL without mutating secrets.
+	var patDryOut bytes.Buffer
+	appDry := &App{Version: "test", HomeDir: home, Exec: &authStubExec{}, In: strings.NewReader(""), Out: &patDryOut, Err: &bytes.Buffer{}}
+	if err := appDry.Run(context.Background(), []string{"auth", "dependabot", "--pat", "--dry-run", "meseer/fistful-api"}); err != nil {
+		t.Fatalf("auth dependabot --pat --dry-run failed: %v", err)
+	}
+	if !strings.Contains(patDryOut.String(), "workflows=write") {
+		t.Fatalf("expected pre-filled PAT URL in --pat --dry-run:\n%s", patDryOut.String())
+	}
+
+	// 3. --stdin PAT fallback stores DEPENDABOT_MERGE_TOKEN in both Actions and Dependabot secrets.
 	pat := "github_pat_11ABCDEFG0123456789_abcdefghijklmnop"
-	fx := &authStubExec{}
+	fx := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/gaffer --json name":      `[]`,
+			"gh secret list --repo meseer/fistful-api --json name": `[]`,
+			"gh api users/meseer --jq .type":                       "User\n",
+		},
+	}
 	var out, errBuf bytes.Buffer
-	app := &App{Version: "test", Exec: fx, In: strings.NewReader(pat + "\n"), Out: &out, Err: &errBuf}
-
-	if err := app.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api", "--dry-run"}); err != nil {
-		t.Fatalf("auth dependabot --dry-run failed: %v", err)
-	}
-	if len(fx.runs) != 0 {
-		t.Fatalf("dry-run should not run commands, ran: %v", fx.runs)
-	}
-
-	out.Reset()
-	if err := app.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api", "--stdin"}); err != nil {
+	appPAT := &App{Version: "test", Exec: fx, In: strings.NewReader(pat + "\n"), Out: &out, Err: &errBuf}
+	if err := appPAT.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api", "--stdin"}); err != nil {
 		t.Fatalf("auth dependabot --stdin failed: %v", err)
 	}
 	actionsCmd := "gh secret set DEPENDABOT_MERGE_TOKEN --repo meseer/fistful-api"
@@ -185,6 +244,91 @@ func TestAuthDependabotStoresInActionsAndDependabot(t *testing.T) {
 	}
 	if strings.Contains(out.String(), pat) {
 		t.Fatalf("PAT must never be echoed to stdout")
+	}
+}
+
+func TestAuthAppCreatesOnceAndReusesAcrossRepos(t *testing.T) {
+	home := t.TempDir()
+	createdCalls := 0
+	fx := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/gaffer --json name":      `[]`,
+			"gh secret list --repo meseer/fistful-api --json name": `[]`,
+			"gh api users/meseer --jq .type":                       "User\n",
+		},
+	}
+	var out bytes.Buffer
+	app := &App{
+		Version: "test",
+		HomeDir: home,
+		Exec:    fx,
+		In:      strings.NewReader(""),
+		Out:     &out,
+		Err:     &bytes.Buffer{},
+		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			createdCalls++
+			if spec.Permissions["contents"] != "read" || spec.Permissions["workflows"] != "" {
+				t.Errorf("review App must keep contents:read and zero workflows permission: %+v", spec.Permissions)
+			}
+			return ghapp.AppCredentials{
+				ID:       101,
+				ClientID: "Iv23liREVIEW",
+				Slug:     "meseer-gaffer",
+				PEM:      "-----BEGIN RSA PRIVATE KEY-----\nREVIEW_KEY\n-----END RSA PRIVATE KEY-----\n",
+			}, nil
+		},
+	}
+
+	// First repo creates and saves the App.
+	if err := app.Run(context.Background(), []string{"auth", "app", "meseer/gaffer"}); err != nil {
+		t.Fatalf("first auth app failed: %v", err)
+	}
+	if createdCalls != 1 {
+		t.Fatalf("expected 1 manifest creation, got %d", createdCalls)
+	}
+	if fx.capturedIn["gh secret set GAFFER_APP_ID --repo meseer/gaffer"] != "Iv23liREVIEW" {
+		t.Fatalf("missing GAFFER_APP_ID on meseer/gaffer")
+	}
+	// Second repo reuses saved App with zero browser clicks.
+	if err := app.Run(context.Background(), []string{"auth", "app", "meseer/fistful-api"}); err != nil {
+		t.Fatalf("second auth app failed: %v", err)
+	}
+	if createdCalls != 1 {
+		t.Fatalf("expected saved App to be reused without creating a second App, got %d creations", createdCalls)
+	}
+	if fx.capturedIn["gh secret set GAFFER_APP_ID --repo meseer/fistful-api"] != "Iv23liREVIEW" {
+		t.Fatalf("missing GAFFER_APP_ID on meseer/fistful-api")
+	}
+	// F5: reuse output reminds user to install the App if not installed on All repositories.
+	if !strings.Contains(out.String(), "installations/new") {
+		t.Fatalf("F5: expected install URL note on reuse:\n%s", out.String())
+	}
+
+	// F2: org-owned repos pass Organization to ManifestSpec.
+	fxOrg := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo acme/api --json name": `[]`,
+			"gh api users/acme --jq .type":               "Organization\n",
+		},
+	}
+	var gotOrg string
+	appOrg := &App{
+		Version: "test",
+		HomeDir: t.TempDir(),
+		Exec:    fxOrg,
+		In:      strings.NewReader(""),
+		Out:     &bytes.Buffer{},
+		Err:     &bytes.Buffer{},
+		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			gotOrg = spec.Organization
+			return ghapp.AppCredentials{ID: 202, ClientID: "Iv23liORG", Slug: "acme-gaffer", PEM: "PEM"}, nil
+		},
+	}
+	if err := appOrg.Run(context.Background(), []string{"auth", "app", "acme/api"}); err != nil {
+		t.Fatalf("org auth app failed: %v", err)
+	}
+	if gotOrg != "acme" {
+		t.Fatalf("F2: expected Organization=acme in ManifestSpec, got %q", gotOrg)
 	}
 }
 

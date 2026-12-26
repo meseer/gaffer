@@ -15,14 +15,15 @@ import (
 
 // EnableOptions controls workflow & config scaffolding in a caller repository.
 type EnableOptions struct {
-	Dir          string
-	Ref          string
-	Modules      []string
-	WithRetry    bool
-	WithConfig   bool
-	WithAgentsMD bool
-	Force        bool
-	DryRun       bool
+	Dir                 string
+	Ref                 string
+	Modules             []string
+	WithRetry           bool
+	WithConfig          bool
+	WithAgentsMD        bool
+	DependabotMergeOnly bool // skip generating .github/dependabot.yml
+	Force               bool
+	DryRun              bool
 }
 
 func (a *App) runEnable(ctx context.Context, args []string) error {
@@ -33,6 +34,7 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 	withRetry := fs.Bool("retry", true, "Also create .github/workflows/review-retry.yml")
 	withConfig := fs.Bool("with-config", false, "Create starter .github/gaffer.yml")
 	withAgents := fs.Bool("with-agents-md", true, "Create AGENTS.md and CLAUDE.md if missing")
+	mergeOnly := fs.Bool("merge-only", false, "For dependabot: only create dependabot-merge.yml without generating .github/dependabot.yml")
 	force := fs.Bool("force", false, "Overwrite existing files")
 	dryRun := fs.Bool("dry-run", false, "Print planned writes without modifying files")
 	fs.Usage = func() {
@@ -56,14 +58,15 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 		}
 	}
 	if err := a.Enable(EnableOptions{
-		Dir:          *dir,
-		Ref:          *ref,
-		Modules:      modules,
-		WithRetry:    *withRetry,
-		WithConfig:   *withConfig,
-		WithAgentsMD: *withAgents,
-		Force:        *force,
-		DryRun:       *dryRun,
+		Dir:                 *dir,
+		Ref:                 *ref,
+		Modules:             modules,
+		WithRetry:           *withRetry,
+		WithConfig:          *withConfig,
+		WithAgentsMD:        *withAgents,
+		DependabotMergeOnly: *mergeOnly,
+		Force:               *force,
+		DryRun:              *dryRun,
 	}); err != nil {
 		return err
 	}
@@ -104,8 +107,8 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir string)
 		return
 	}
 	if !hasDependabotMergeApp(actionsSecrets) && (!actionsSecrets[dependabotMergeSecretName] || !depSecrets[dependabotMergeSecretName]) {
-		fmt.Fprintf(a.Out, "%s %s must be set in both Actions and Dependabot secrets (unless using DEPENDABOT_APP_*) — run: gaffer auth dependabot %s\n",
-			st.Yellow("!"), dependabotMergeSecretName, repo)
+		fmt.Fprintf(a.Out, "%s Dependabot auto-merge credentials not configured yet — run: gaffer auth dependabot %s\n",
+			st.Yellow("!"), repo)
 	}
 	if actionsSecrets[claudeOAuthSecretName] && !depSecrets[claudeOAuthSecretName] {
 		fmt.Fprintf(a.Out, "%s %s is set for Actions only; mirror it so Dependabot PRs get Claude reviews: gaffer auth claude --dependabot %s\n",
@@ -153,12 +156,29 @@ func (a *App) Enable(opts EnableOptions) error {
 				data: wfData,
 			})
 		case "dependabot":
-			wfData := templates.WorkflowData{Ref: opts.Ref}
+			workflows := DetectWorkflowNames(opts.Dir)
 			files = append(files, plannedFile{
 				rel:  filepath.Join(".github", "workflows", "dependabot-merge.yml"),
 				tmpl: "dependabot-merge.yml.tmpl",
-				data: wfData,
+				data: templates.DependabotWorkflowData{
+					Ref:           opts.Ref,
+					WorkflowsList: FormatYAMLStringList(workflows),
+				},
 			})
+			if !opts.DependabotMergeOnly {
+				// F3: never create .github/dependabot.yml when .github/dependabot.yaml already exists.
+				yamlAlt := filepath.Join(opts.Dir, ".github", "dependabot.yaml")
+				if _, err := os.Stat(yamlAlt); err == nil {
+					fmt.Fprintf(a.Out, "%s  %s %s\n", term.ForWriter(a.Out).Yellow("skip"), filepath.Join(".github", "dependabot.yml"), term.ForWriter(a.Out).Dim("(already exists as .github/dependabot.yaml)"))
+				} else {
+					depYAML, _ := GenerateDependabotYML(opts.Dir)
+					files = append(files, plannedFile{
+						rel:      filepath.Join(".github", "dependabot.yml"),
+						literal:  depYAML,
+						optional: true,
+					})
+				}
+			}
 		default:
 			return fmt.Errorf("unknown module %q (available: review, steward, dependabot)", mod)
 		}

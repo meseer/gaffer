@@ -6,9 +6,11 @@
 
 ```bash
 gaffer enable dependabot
+gaffer auth dependabot
 ```
 
-This creates `.github/workflows/dependabot-merge.yml`. Add your repository's CI workflow names (for example `CI`, `Backend`, `Android`) to `on.workflow_run.workflows` so merges trigger immediately after CI finishes (the 6-hour schedule also catches any dropped trigger).
+1. `gaffer enable dependabot` scans the repository (`go.mod`, `package.json`, `build.gradle*`, `Cargo.toml`, `pyproject.toml`, `.github/workflows/`, `actions/*`) to auto-generate a grouped, 5-day-cooldown `.github/dependabot.yml` (if missing) **and** writes `.github/workflows/dependabot-merge.yml` with your existing CI workflow names pre-populated in `on.workflow_run.workflows`. Pass `--merge-only` if you only want `dependabot-merge.yml`.
+2. `gaffer auth dependabot` launches a 1-click per-repo GitHub App Manifest (single-repo blast radius, never expires, zero copy/paste), or pass `--pat` to open a pre-filled fine-grained PAT URL.
 
 ## Safety invariants
 
@@ -21,12 +23,12 @@ Every open Dependabot PR is re-evaluated from scratch on each run (`modules/depe
 5. Squash-merged with `--match-head-commit <headRefOid>`, so a commit pushed mid-run is never merged unreviewed.
 6. The reusable workflow runs on isolated GitHub-hosted `ubuntu-latest` by default (unless `DEPENDABOT_MERGE_RUNNER` is explicitly set), never checks out PR code, reads PR state with a read-only `GITHUB_TOKEN`, and uses `MERGE_TOKEN` only for the `gh pr merge` call.
 
-## Merge token (per-repo PAT recommended)
+## Merge credentials (per-repo App recommended, or per-repo PAT)
 
 `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/*` (every GitHub Actions bump) and merges made with `GITHUB_TOKEN` do not trigger `push` workflows on `main`. Configure **either**:
 
-- **`DEPENDABOT_MERGE_TOKEN` (recommended)** — a fine-grained PAT scoped to **this single repository** with **Contents**, **Pull requests**, and **Workflows** set to Read and write. Store it in both **Actions** secrets and **Dependabot** secrets with `gaffer auth dependabot <owner/repo>`. Keeping one token per repository limits blast radius if a secret is ever exposed.
-- **`DEPENDABOT_APP_ID` + `DEPENDABOT_APP_PRIVATE_KEY` (optional)** — a **dedicated** merge-only GitHub App with **Contents**, **Pull requests**, and **Workflows** write permissions. Do **not** grant `Contents: write` or `Workflows: write` to the shared `gaffer[bot]` review App (`GAFFER_APP_*`), whose private key is distributed across every reviewed repository.
+- **`DEPENDABOT_APP_ID` + `DEPENDABOT_APP_PRIVATE_KEY` (recommended via `gaffer auth dependabot`)** — a dedicated **per-repo** merge-only GitHub App (`Contents`, `Pull requests`, and `Workflows` write), installed **only** on this single repository. Single-repo blast radius, never expires, and `gaffer auth dependabot` creates and uploads its PEM in memory without ever touching disk or clipboard. Do **not** grant `Contents: write` or `Workflows: write` to the shared `gaffer[bot]` review App (`GAFFER_APP_*`).
+- **`DEPENDABOT_MERGE_TOKEN` (optional via `gaffer auth dependabot --pat`)** — a fine-grained PAT scoped to **this single repository** with **Contents**, **Pull requests**, and **Workflows** set to Read and write, stored in both **Actions** secrets and **Dependabot** secrets.
 
 ## Extra bot-branch rules (optional)
 

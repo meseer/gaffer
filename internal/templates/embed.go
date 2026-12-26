@@ -15,6 +15,12 @@ type WorkflowData struct {
 	Ref string // e.g. "v0" or "v0.1.0-rc1"
 }
 
+// DependabotWorkflowData configures the rendered dependabot-merge.yml caller workflow.
+type DependabotWorkflowData struct {
+	Ref           string // e.g. "v0"
+	WorkflowsList string // inline YAML list, e.g. "[Review, CI, CodeQL]"
+}
+
 // LaunchDaemonData configures a macOS LaunchDaemon plist for a headless runner.
 type LaunchDaemonData struct {
 	Repo       string

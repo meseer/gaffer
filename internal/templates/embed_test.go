@@ -48,18 +48,27 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 		t.Fatalf("missing explicit LINEAR_STEWARD_CLIENT_ID in steward.yml:\n%s", steward)
 	}
 
-	dep, err := Render("dependabot-merge.yml.tmpl", WorkflowData{Ref: "v0"})
+	dep, err := Render("dependabot-merge.yml.tmpl", DependabotWorkflowData{Ref: "v0", WorkflowsList: "[Review, CI]"})
 	if err != nil {
 		t.Fatalf("render dependabot-merge.yml: %v", err)
 	}
 	if !strings.Contains(dep, "uses: meseer/gaffer/.github/workflows/dependabot-merge.yml@v0") {
 		t.Fatalf("missing pinned ref in dependabot-merge.yml:\n%s", dep)
 	}
+	if !strings.Contains(dep, "workflows: [Review, CI]") {
+		t.Fatalf("missing workflow list in dependabot-merge.yml:\n%s", dep)
+	}
 	if strings.Contains(dep, "secrets: inherit") {
 		t.Fatalf("dependabot-merge.yml must never use secrets: inherit")
 	}
-	if !strings.Contains(dep, "DEPENDABOT_MERGE_TOKEN: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}") {
-		t.Fatalf("missing explicit DEPENDABOT_MERGE_TOKEN in dependabot-merge.yml:\n%s", dep)
+	for _, wantSecret := range []string{
+		"DEPENDABOT_MERGE_TOKEN: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}",
+		"DEPENDABOT_APP_ID: ${{ secrets.DEPENDABOT_APP_ID }}",
+		"DEPENDABOT_APP_PRIVATE_KEY: ${{ secrets.DEPENDABOT_APP_PRIVATE_KEY }}",
+	} {
+		if !strings.Contains(dep, wantSecret) {
+			t.Fatalf("missing %q in dependabot-merge.yml:\n%s", wantSecret, dep)
+		}
 	}
 }
 
