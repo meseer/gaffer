@@ -1,5 +1,5 @@
-name: Gaffer Steward with Claude Actions
-description: Run a read-only weekly architecture steward analysis using Claude Code in GitHub Actions.
+name: Gaffer Steward with Claude
+description: Run a read-only weekly architecture steward analysis using Claude Code (via OAuth token in GitHub Actions or native local `claude` CLI on a self-hosted runner).
 
 inputs:
   model:
@@ -9,28 +9,51 @@ inputs:
   turns:
     required: true
   claude_code_oauth_token:
-    required: true
+    description: Optional Claude Code OAuth token; if empty on a self-hosted runner, uses the runner's local `claude` login
+    required: false
+    default: ''
   github_token:
-    required: true
+    description: GitHub token (used only when running anthropics/claude-code-action)
+    required: false
+    default: ''
   allow_fallback:
     required: false
     default: 'false'
 
 outputs:
   result:
-    value: ${{ steps.claude.outputs.structured_output }}
+    value: ${{ steps.claude.outputs.structured_output || steps.local.outputs.structured_output }}
   usage:
-    value: ${{ steps.usage.outputs.line }}
+    value: ${{ steps.usage.outputs.line || steps.local.outputs.usage }}
   limit_until:
-    value: ${{ steps.limit.outputs.until }}
+    value: ${{ steps.limit.outputs.until || steps.local.outputs.limit_until }}
   reason:
-    value: ${{ steps.claude.outputs.structured_output != '' && 'ok' || steps.limit.outputs.reason || 'failed' }}
+    value: >-
+      ${{ (steps.claude.outputs.structured_output != '' || steps.local.outputs.structured_output != '') && 'ok' ||
+          steps.limit.outputs.reason || steps.local.outputs.reason || steps.mode.outputs.reason || 'failed' }}
 
 runs:
   using: composite
   steps:
+    - name: Choose Claude execution mode
+      id: mode
+      shell: bash
+      env:
+        HAS_TOKEN: ${{ inputs.claude_code_oauth_token != '' }}
+      run: |
+        export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+        if [ "$HAS_TOKEN" = "true" ]; then
+          echo "mode=action" >> "$GITHUB_OUTPUT"
+        elif [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+          echo "mode=local" >> "$GITHUB_OUTPUT"
+        else
+          echo "mode=skip" >> "$GITHUB_OUTPUT"
+          echo "reason=no token" >> "$GITHUB_OUTPUT"
+        fi
+
     - name: Prepare JSON schema
       id: schema
+      if: steps.mode.outputs.mode == 'action'
       shell: bash
       run: |
         {
@@ -39,8 +62,9 @@ runs:
           echo 'EOF'
         } >> "$GITHUB_OUTPUT"
 
-    - name: Run Claude Code steward
+    - name: Run Claude Code steward (Actions)
       id: claude
+      if: steps.mode.outputs.mode == 'action'
       continue-on-error: ${{ inputs.allow_fallback == 'true' }}
       uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # main, 2026-12-21: Claude Code 2.1.354
       with:
@@ -59,9 +83,9 @@ runs:
           --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"
           --json-schema '${{ steps.schema.outputs.json }}'
 
-    - name: Note a usage limit
+    - name: Note a usage limit (Actions)
       id: limit
-      if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+      if: ${{ !cancelled() && steps.mode.outputs.mode == 'action' && steps.claude.outcome == 'failure' }}
       shell: bash
       run: |
         file="$RUNNER_TEMP/claude-execution-output.json"
@@ -77,9 +101,9 @@ runs:
           echo "reason=failed" >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Record usage
+    - name: Record usage (Actions)
       id: usage
-      if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+      if: ${{ !cancelled() && steps.mode.outputs.mode == 'action' && steps.claude.outputs.execution_file != '' }}
       shell: bash
       env:
         FILE: ${{ steps.claude.outputs.execution_file }}
@@ -95,3 +119,83 @@ runs:
         ' "$FILE" 2>/dev/null || echo "usage unavailable")
         echo "line=$line" >> "$GITHUB_OUTPUT"
         echo "Usage: $line" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Run local Claude Code steward
+      id: local
+      if: steps.mode.outputs.mode == 'local'
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        TURNS: ${{ inputs.turns }}
+        REPO: ${{ github.repository }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+        file="$RUNNER_TEMP/claude-steward-local-output.json"
+        err="$RUNNER_TEMP/claude-steward-local-stderr.txt"
+        schema=$(jq -c . .steward-context/config/.gaffer/schema.json)
+
+        rm -rf .claude
+        cp .git/config "$RUNNER_TEMP/git-config.bak"
+
+        prompt="This is the weekly architecture steward run for $REPO.
+        Your instructions are in .steward-context/config/.gaffer/prompt.md.
+        Read that file first and follow it exactly. Return your result in the
+        structured output; do not post anything to GitHub or Linear yourself."
+
+        set +e
+        claude -p "$prompt" \
+          --model "$MODEL" \
+          --effort "$EFFORT" \
+          --max-turns "$TURNS" \
+          --output-format json \
+          --json-schema "$schema" \
+          --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(wc:*)" \
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task" \
+          --permission-mode dontAsk \
+          --setting-sources user \
+          --strict-mcp-config \
+          --disable-slash-commands \
+          --no-session-persistence \
+          > "$file" 2> "$err"
+        set -e
+
+        cp "$RUNNER_TEMP/git-config.bak" .git/config
+        rm -rf .claude "$RUNNER_TEMP/git-config.bak" .git/hooks/*
+        git checkout -q -- . && git clean -fdq -e .steward-context
+
+        if [ -s "$err" ]; then
+          cat "$err" >&2
+        fi
+
+        set +e
+        parsed=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/claude_parse.py" "$file" --mode steward --fallback-model "$MODEL" --stderr "$err")
+        parse_rc=$?
+        set -e
+
+        usage=$(jq -r '.usage // "usage unavailable"' <<< "$parsed")
+        reason=$(jq -r '.reason // "failed"' <<< "$parsed")
+        limited=$(jq -r '.limited_until // ""' <<< "$parsed")
+        msg=$(jq -r '.message // ""' <<< "$parsed")
+
+        echo "usage=$usage" >> "$GITHUB_OUTPUT"
+        echo "reason=$reason" >> "$GITHUB_OUTPUT"
+        if [ -n "$limited" ]; then
+          mkdir -p .usage-limit && printf '%s\n' "$msg" > .usage-limit/message.txt
+          echo "limit_until=$limited" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ "$parse_rc" -ne 0 ]; then
+          echo "::error::Local Claude steward ended ($reason): $(printf '%s' "$msg" | head -c 1500)"
+          exit 1
+        fi
+
+        echo "Usage: $usage (local)" >> "$GITHUB_STEP_SUMMARY"
+        eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        {
+          echo "structured_output<<$eof"
+          jq -c '.result' <<< "$parsed"
+          echo "$eof"
+        } >> "$GITHUB_OUTPUT"

@@ -52,6 +52,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.runEnable(ctx, args[1:])
 	case "runner":
 		return a.runRunner(ctx, args[1:])
+	case "auth":
+		return a.runAuth(ctx, args[1:])
 	case "doctor":
 		return a.runDoctor(ctx, args[1:])
 	case "version", "--version", "-v":
@@ -114,7 +116,8 @@ Usage:
 Commands:
   onboard [owner/repo]     Guided setup: scaffold workflows, register Mac runner, check secrets
   enable <modules>         Scaffold thin caller workflow files (review, steward)
-  runner <subcommand>      Manage headless macOS runners (add, list, remove, prune)
+  runner <subcommand>      Manage headless macOS runners (add, list, status, remove, prune)
+  auth claude [owner/repo] Guided browser setup for CLAUDE_CODE_OAUTH_TOKEN secret
   doctor [owner/repo]      Check gh auth, ci user, runners, disk space, and repo config
   version                  Print CLI version
 

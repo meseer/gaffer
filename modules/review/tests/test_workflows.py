@@ -78,6 +78,23 @@ class WorkflowContracts(unittest.TestCase):
         text = read("actions/review-prepare/action.yml")
         self.assertLess(text.index('echo "head=$pr_head"'), text.index("modules/review/config.py"))
 
+    def test_local_claude_runner_is_locked_down_and_verdict_defaults_model_none(self):
+        """Local Claude CLI on self-hosted runners requires same_repo + self-hosted + strict read-only flags."""
+        action = read("actions/review-claude/action.yml")
+        for flag in (
+            "--permission-mode dontAsk",
+            "--setting-sources user",
+            "--strict-mcp-config",
+            "--disable-slash-commands",
+            "--no-session-persistence",
+            'RUNNER_ENVIRONMENT:-',
+        ):
+            self.assertIn(flag, action)
+        wf = read(".github/workflows/review.yml")
+        self.assertIn("same_repo: ${{ needs.context.outputs.same_repo }}", wf)
+        self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)
+        self.assertIn("'none'", wf)
+
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):

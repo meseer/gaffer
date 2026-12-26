@@ -1,0 +1,165 @@
+package cli
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"regexp"
+	"runtime"
+	"strings"
+
+	"github.com/meseer/gaffer/internal/executil"
+	"github.com/meseer/gaffer/internal/gh"
+	"github.com/meseer/gaffer/internal/term"
+)
+
+const claudeOAuthSecretName = "CLAUDE_CODE_OAUTH_TOKEN"
+
+var (
+	ansiCSIRe        = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	ansiOSCRe        = regexp.MustCompile(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	claudeOAuthTokRe = regexp.MustCompile(`sk-ant-oat01-[A-Za-z0-9_-]{20,}`)
+	tokenContRe      = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+)
+
+func (a *App) runAuth(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		a.printAuthUsage()
+		return nil
+	}
+	switch args[0] {
+	case "claude":
+		return a.runAuthClaude(ctx, args[1:])
+	case "help", "--help", "-h":
+		a.printAuthUsage()
+		return nil
+	default:
+		a.printAuthUsage()
+		return fmt.Errorf("unknown auth provider %q (available: claude)", args[0])
+	}
+}
+
+func (a *App) printAuthUsage() {
+	fmt.Fprint(a.Out, `Configure provider credentials for GitHub-hosted gaffer workflows.
+
+Usage:
+  gaffer auth claude [flags] [owner/repo]   Run 'claude setup-token' and store CLAUDE_CODE_OAUTH_TOKEN
+`)
+}
+
+func (a *App) runAuthClaude(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("auth claude", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dir := fs.String("dir", ".", "Repository directory used to detect owner/repo")
+	fromStdin := fs.Bool("stdin", false, "Read CLAUDE_CODE_OAUTH_TOKEN directly from stdin without launching a browser")
+	dryRun := fs.Bool("dry-run", false, "Show planned actions without running claude or setting secrets")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
+	if err != nil {
+		return err
+	}
+
+	st := term.ForWriter(a.Out)
+	if *dryRun {
+		tag := st.Dim("[dry-run]")
+		if *fromStdin {
+			fmt.Fprintf(a.Out, "%s Would read %s from stdin and run: gh secret set %s --repo %s\n", tag, claudeOAuthSecretName, claudeOAuthSecretName, repo)
+		} else {
+			fmt.Fprintf(a.Out, "%s Would launch 'claude setup-token' (opens browser approval) and pipe the token to: gh secret set %s --repo %s\n", tag, claudeOAuthSecretName, repo)
+		}
+		return nil
+	}
+
+	var token string
+	if *fromStdin {
+		raw, err := io.ReadAll(a.In)
+		if err != nil {
+			return fmt.Errorf("read token from stdin: %w", err)
+		}
+		token = extractClaudeOAuthToken(string(raw))
+		if token == "" {
+			return fmt.Errorf("no valid Claude OAuth token (sk-ant-oat01-...) found on stdin")
+		}
+	} else {
+		if _, err := a.Exec.LookPath("claude"); err != nil {
+			return fmt.Errorf("'claude' CLI not found on PATH; install Claude Code first or pass a token via --stdin")
+		}
+		fmt.Fprintf(a.Out, "%s Opening Claude Code OAuth setup in your browser (%s)...\n", st.Cyan("->"), st.Bold("claude setup-token"))
+		fmt.Fprintf(a.Out, "   %s\n\n", st.Dim("Approve in the browser; gaffer will pipe the token straight to gh secret set "+claudeOAuthSecretName+" --repo "+repo))
+
+		var captured bytes.Buffer
+		tee := io.MultiWriter(a.Out, &captured)
+		runOpts := executil.RunOptions{
+			Stdin:  a.In,
+			Stdout: tee,
+			Stderr: tee,
+		}
+		var runErr error
+		if _, err := a.Exec.LookPath("script"); err == nil {
+			if runtime.GOOS == "darwin" {
+				runErr = a.Exec.Run(ctx, runOpts, "script", "-q", "/dev/null", "claude", "setup-token")
+			} else {
+				runErr = a.Exec.Run(ctx, runOpts, "script", "-q", "-c", "claude setup-token", "/dev/null")
+			}
+		} else {
+			runErr = a.Exec.Run(ctx, runOpts, "claude", "setup-token")
+		}
+		if runErr != nil {
+			return fmt.Errorf("claude setup-token failed: %w", runErr)
+		}
+
+		token = extractClaudeOAuthToken(captured.String())
+		if token == "" {
+			fmt.Fprintf(a.Out, "\n%s Could not detect the token automatically from claude setup-token output.\n", st.Yellow("!"))
+			fmt.Fprintf(a.Out, "Paste the sk-ant-oat01-... token (or press Enter to cancel): ")
+			line, _ := bufio.NewReader(a.In).ReadString('\n')
+			token = extractClaudeOAuthToken(line)
+			if token == "" {
+				return fmt.Errorf("cancelled: no valid Claude OAuth token (sk-ant-oat01-...) provided")
+			}
+		}
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	fmt.Fprintf(a.Out, "\n%s Storing %s on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
+	if err := client.SetSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
+		return fmt.Errorf("set %s on %s: %w", claudeOAuthSecretName, repo, err)
+	}
+	fmt.Fprintf(a.Out, "%s Configured %s on %s\n", st.Green("✓"), claudeOAuthSecretName, repo)
+	return nil
+}
+
+// extractClaudeOAuthToken finds a `sk-ant-oat01-...` token in plain or PTY-wrapped ANSI output.
+func extractClaudeOAuthToken(raw string) string {
+	clean := ansiOSCRe.ReplaceAllString(raw, "")
+	clean = ansiCSIRe.ReplaceAllString(clean, "")
+	clean = strings.ReplaceAll(clean, "\r\n", "\n")
+	clean = strings.ReplaceAll(clean, "\r", "")
+
+	lines := strings.Split(clean, "\n")
+	for i := 0; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		idx := strings.Index(trimmed, "sk-ant-oat01-")
+		if idx < 0 {
+			continue
+		}
+		candidate := trimmed[idx:]
+		// Rejoin lines wrapped across terminal column width (80 cols) without spaces.
+		for j := i + 1; j < len(lines); j++ {
+			next := strings.TrimSpace(lines[j])
+			if next == "" || !tokenContRe.MatchString(next) {
+				break
+			}
+			candidate += next
+		}
+		if m := claudeOAuthTokRe.FindString(candidate); m != "" {
+			return m
+		}
+	}
+	return claudeOAuthTokRe.FindString(clean)
+}

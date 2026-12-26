@@ -105,8 +105,14 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	if secrets, err := client.SecretNames(ctx, repo); err == nil {
 		if !secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
 			fmt.Fprintf(a.Out, "%s 3. CLAUDE_CODE_OAUTH_TOKEN is not set on %s.\n", st.Yellow("!"), repo)
-			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Without it, Antigravity-authored PRs cannot be reviewed by Claude Actions."))
-			fmt.Fprintf(a.Out, "   %s\n\n", st.Dim("Set it anytime with: gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "+repo))
+			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Private repos on a Mac runner with local 'claude' login work with zero secrets."))
+			fmt.Fprintf(a.Out, "   %s\n", st.Dim("For GitHub-hosted Claude Actions (or public repos), run: gaffer auth claude "+repo))
+			if !*dryRun && !*yes && confirm("   Run 'gaffer auth claude "+repo+"' now?", false) {
+				if err := a.runAuthClaude(ctx, []string{repo}); err != nil {
+					return err
+				}
+			}
+			fmt.Fprintln(a.Out)
 		} else {
 			fmt.Fprintf(a.Out, "%s 3. CLAUDE_CODE_OAUTH_TOKEN is already configured on %s.\n\n", st.Green("✓"), repo)
 		}

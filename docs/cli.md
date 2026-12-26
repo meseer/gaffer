@@ -64,6 +64,17 @@ Key macOS details handled automatically by `gaffer runner add`:
 - Runs `./config.sh` first, **then** copies `.path` (and `.env`) from `/Users/ci/actions-runner/` and installs `bin/runsvc.sh` as `runsvc.sh` so `gh`, Homebrew Python, `agy`, and `codex` are always on `PATH` under `launchd`.
 - Installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` with `UserName=ci`, `HOME=/Users/ci`, and `ACTIONS_RUNNER_SVC=1`, and sets `REVIEW_RUNNER` on private repos so `Prepare` and `Verdict` run free on your Mac.
 
+### `gaffer auth claude [owner/repo]`
+
+Guided setup for the optional `CLAUDE_CODE_OAUTH_TOKEN` repository secret (needed only for GitHub-hosted `ubuntu-latest` Claude reviews, such as on public repos without a self-hosted runner):
+
+```bash
+gaffer auth claude meseer/gaffer        # launches 'claude setup-token' (1-click browser approval) and pipes to gh secret set
+gaffer auth claude --stdin meseer/repo  # pipe an existing sk-ant-oat01-... token directly from stdin
+```
+
+On private repos with a self-hosted Mac runner where `claude` is already logged in under `ci`, `gaffer` runs the local `claude` CLI natively with zero repository secrets.
+
 ### `gaffer doctor [owner/repo]`
 
 Verifies `gh` auth, `ci` user, free disk space, LaunchDaemon runner status, and (for the target repo) visibility, registered runners, `REVIEW_RUNNER`, and `CLAUDE_CODE_OAUTH_TOKEN`.
