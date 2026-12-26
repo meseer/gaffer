@@ -113,6 +113,10 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("same_repo: ${{ needs.context.outputs.same_repo }}", wf)
         self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)
         self.assertIn("'none'", wf)
+        self.assertIn("Dependabot PR has no Actions secrets", wf)
+        self.assertEqual(wf.count('elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO" != "true" ]; then'), 2)
+        self.assertIn("'not enabled'", wf)
+        self.assertIn("'fork PR (self-hosted skipped)'", wf)
 
     def test_github_app_token_action_is_sha_pinned_and_never_passed_to_model_jobs(self):
         """GitHub App identity mints least-privilege tokens via SHA-pinned action, falls back on error, and never leaks keys to model jobs."""
