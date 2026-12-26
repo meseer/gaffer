@@ -91,6 +91,38 @@ class AgyRunnerHook(unittest.TestCase):
         out2 = runner_hook.handle(self._payload("PreInvocation", 0), snap=OFFLINE_SNAP)
         self.assertIn("injectSteps", out2)
 
+    def test_fluctuating_low_disk_alerts_only_once(self):
+        low1 = {
+            **HEALTHY_SNAP,
+            "free_gb": 4.9,
+            "problems": [{"severity": "warning", "kind": "low_disk", "text": "disk low, 4.9G free"}],
+        }
+        low2 = {
+            **HEALTHY_SNAP,
+            "free_gb": 4.6,
+            "problems": [{"severity": "warning", "kind": "low_disk", "text": "disk low, 4.6G free"}],
+        }
+        out1 = runner_hook.handle(self._payload("PreInvocation", 0), snap=low1)
+        self.assertIn("injectSteps", out1)
+        # Changing free space (4.9 -> 4.6G) has the same stable key and does not re-alert.
+        self.assertEqual(runner_hook.handle(self._payload("PreInvocation", 0), snap=low2), {})
+
+    def test_timeouts_and_cache_ttl_stay_within_hooks_json_limits(self):
+        old = os.environ.get("GAFFER_BIN")
+        os.environ["GAFFER_BIN"] = "/usr/local/bin/gaffer"
+        try:
+            pre_cmd, pre_timeout = runner_hook._status_command_params("PreInvocation", "/tmp")
+            start_cmd, start_timeout = runner_hook._status_command_params("SessionStart", "/tmp")
+        finally:
+            if old is None:
+                os.environ.pop("GAFFER_BIN", None)
+            else:
+                os.environ["GAFFER_BIN"] = old
+        self.assertIn("5m", pre_cmd)
+        self.assertLess(pre_timeout, 5.0)
+        self.assertIn("30s", start_cmd)
+        self.assertLess(start_timeout, 10.0)
+
 
 if __name__ == "__main__":
     unittest.main()

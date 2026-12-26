@@ -2,6 +2,8 @@ package status
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -20,6 +22,7 @@ import (
 
 const (
 	DefaultCacheTTL  = 25 * time.Second
+	ErrorCacheTTL    = 10 * time.Second
 	DefaultLowDiskGB = 5.0
 	MacDataVolume    = "/System/Volumes/Data"
 )
@@ -77,6 +80,7 @@ type Snapshot struct {
 
 type cachedEnvelope struct {
 	CacheKey string   `json:"cache_key"`
+	HasError bool     `json:"has_error,omitempty"`
 	Snapshot Snapshot `json:"snapshot"`
 }
 
@@ -86,7 +90,7 @@ type Options struct {
 	ExplicitRepo     string
 	LaunchDaemonsDir string
 	ExtraConfigPath  string // default: ~/.config/gaffer/runners.json
-	CachePath        string // default: $TMPDIR/gaffer-runner-status-<uid>.json
+	CacheDir         string // default: $TMPDIR/gaffer-runner-status-<uid>
 	CacheTTL         time.Duration
 	NoCache          bool
 	Volume           string
@@ -94,7 +98,7 @@ type Options struct {
 	Now              func() time.Time
 }
 
-// Collector gathers multi-runner status with a shared per-UID TTL cache.
+// Collector gathers multi-runner status with a shared per-UID, per-key TTL cache.
 type Collector struct {
 	Exec executil.Runner
 	GH   gh.Client
@@ -115,8 +119,8 @@ func DefaultExtraConfigPath() string {
 	return filepath.Join(home, ".config", "gaffer", "runners.json")
 }
 
-func DefaultCachePath() string {
-	return filepath.Join(os.TempDir(), fmt.Sprintf("gaffer-runner-status-%d.json", os.Getuid()))
+func DefaultCacheDir() string {
+	return filepath.Join(os.TempDir(), fmt.Sprintf("gaffer-runner-status-%d", os.Getuid()))
 }
 
 var (
@@ -210,9 +214,9 @@ func (c Collector) Measure(ctx context.Context, opts Options) (Snapshot, error) 
 			vol = "/"
 		}
 	}
-	cachePath := opts.CachePath
-	if cachePath == "" {
-		cachePath = DefaultCachePath()
+	cacheDir := opts.CacheDir
+	if cacheDir == "" {
+		cacheDir = DefaultCacheDir()
 	}
 	extraPath := opts.ExtraConfigPath
 	if extraPath == "" {
@@ -239,9 +243,15 @@ func (c Collector) Measure(ctx context.Context, opts Options) (Snapshot, error) 
 		return Snapshot{}, err
 	}
 
-	// Build a deterministic cache key independent of CurrentRepo so different repo sessions
-	// on the same Mac share one cached GitHub poll!
-	cacheKey := buildCacheKey(targets, opts.ExplicitRepo, vol, lowDisk)
+	// F1: When no local targets exist (or an explicit repo is requested), include that repo
+	// in the cache key AND store each key in its own file so sessions in different repos
+	// never collide or overwrite each other's snapshot.
+	scopeRepo := opts.ExplicitRepo
+	if scopeRepo == "" && len(targets) == 0 {
+		scopeRepo = currentRepo
+	}
+	cacheKey := buildCacheKey(targets, scopeRepo, vol, lowDisk)
+	cachePath := cacheFileForKey(cacheDir, cacheKey)
 	if !opts.NoCache {
 		if snap, ok := readCache(cachePath, cacheKey, now, ttl); ok {
 			snap.Cached = true
@@ -250,8 +260,15 @@ func (c Collector) Measure(ctx context.Context, opts Options) (Snapshot, error) 
 		}
 	}
 
+	type repoReading struct {
+		runners []gh.RunnerInfo
+		queued  int
+		err     error
+	}
+	prefetched := make(map[string]repoReading)
+
 	// If an explicit --repo (or detected git repo when zero local targets exist) isn't
-	// covered by local targets yet, include it dynamically from GitHub.
+	// covered by local targets yet, discover its runners from GitHub (preserving errors!).
 	hasRepo := func(r string) bool {
 		for _, t := range targets {
 			if strings.EqualFold(t.Repo, r) {
@@ -261,22 +278,35 @@ func (c Collector) Measure(ctx context.Context, opts Options) (Snapshot, error) 
 		return false
 	}
 	if currentRepo != "" && !hasRepo(currentRepo) && (opts.ExplicitRepo != "" || len(targets) == 0) {
-		if ghRunners, err := c.GH.Runners(ctx, currentRepo); err == nil {
-			if len(ghRunners) == 0 && opts.ExplicitRepo != "" {
-				_, repoName, _ := gh.ValidateRepo(currentRepo)
-				targets = append(targets, Target{Repo: currentRepo, Name: repoName + "-ci"})
-			} else {
-				for _, r := range ghRunners {
-					targets = append(targets, Target{Repo: currentRepo, Name: r.Name})
-				}
-			}
-		} else if opts.ExplicitRepo != "" {
+		rctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		ghRunners, rerr := c.GH.Runners(rctx, currentRepo)
+		var queued int
+		var qerr error
+		if rerr == nil {
+			queued, qerr = c.queuedCount(rctx, currentRepo)
+		}
+		cancel()
+
+		if rerr != nil {
+			// F2: Never silently report "none registered" when GitHub cannot be read.
 			_, repoName, _ := gh.ValidateRepo(currentRepo)
 			targets = append(targets, Target{Repo: currentRepo, Name: repoName + "-ci"})
+			prefetched[currentRepo] = repoReading{err: rerr}
+		} else if len(ghRunners) == 0 {
+			if opts.ExplicitRepo != "" {
+				_, repoName, _ := gh.ValidateRepo(currentRepo)
+				targets = append(targets, Target{Repo: currentRepo, Name: repoName + "-ci"})
+				prefetched[currentRepo] = repoReading{runners: ghRunners, queued: queued, err: qerr}
+			}
+		} else {
+			for _, r := range ghRunners {
+				targets = append(targets, Target{Repo: currentRepo, Name: r.Name})
+			}
+			prefetched[currentRepo] = repoReading{runners: ghRunners, queued: queued, err: qerr}
 		}
 	}
 
-	// Measure disk space and every repo in parallel.
+	// Measure disk space and every remaining repo in parallel.
 	var (
 		freeGB  float64
 		diskErr error
@@ -288,22 +318,21 @@ func (c Collector) Measure(ctx context.Context, opts Options) (Snapshot, error) 
 		freeGB, diskErr = c.freeDiskGB(ctx, vol)
 	}()
 
-	// Group targets by repo so each repo is queried once.
 	repoSet := make(map[string]bool)
 	var repos []string
 	for _, t := range targets {
 		if !repoSet[t.Repo] {
 			repoSet[t.Repo] = true
-			repos = append(repos, t.Repo)
+			if _, ok := prefetched[t.Repo]; !ok {
+				repos = append(repos, t.Repo)
+			}
 		}
 	}
 
-	type repoReading struct {
-		runners []gh.RunnerInfo
-		queued  int
-		err     error
+	repoReadings := make(map[string]repoReading, len(repoSet))
+	for k, v := range prefetched {
+		repoReadings[k] = v
 	}
-	repoReadings := make(map[string]repoReading, len(repos))
 	var mu sync.Mutex
 	for _, repo := range repos {
 		repo := repo
@@ -397,8 +426,10 @@ func (c Collector) Measure(ctx context.Context, opts Options) (Snapshot, error) 
 		Problems:    evaluateProblems(results, freeGB, lowDisk),
 	}
 
-	if !hasAnyError && !opts.NoCache {
-		_ = writeCache(cachePath, cacheKey, snap)
+	// S1: Cache healthy snapshots for CacheTTL, and snapshots with errors for a short
+	// ErrorCacheTTL (10s) so one bad repo doesn't disable caching for every open session.
+	if !opts.NoCache {
+		_ = writeCache(cachePath, cacheKey, hasAnyError, snap)
 	}
 	return snap, nil
 }
@@ -521,13 +552,18 @@ func (c Collector) currentJob(ctx context.Context, repo, runnerName string) (*Ac
 	return nil, nil
 }
 
-func buildCacheKey(targets []Target, explicitRepo, vol string, lowDisk float64) string {
+func buildCacheKey(targets []Target, scopeRepo, vol string, lowDisk float64) string {
 	var parts []string
 	for _, t := range targets {
 		parts = append(parts, t.Repo+"|"+t.Name+"|"+t.Label)
 	}
 	sort.Strings(parts)
-	return fmt.Sprintf("v1;%s;%s;%.2f;%s", explicitRepo, vol, lowDisk, strings.Join(parts, ","))
+	return fmt.Sprintf("v2;%s;%s;%.2f;%s", strings.ToLower(scopeRepo), vol, lowDisk, strings.Join(parts, ","))
+}
+
+func cacheFileForKey(cacheDir, key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(cacheDir, hex.EncodeToString(sum[:8])+".json")
 }
 
 func readCache(path, key string, now time.Time, ttl time.Duration) (Snapshot, bool) {
@@ -542,15 +578,19 @@ func readCache(path, key string, now time.Time, ttl time.Duration) (Snapshot, bo
 	if env.CacheKey != key {
 		return Snapshot{}, false
 	}
+	effectiveTTL := ttl
+	if env.HasError && effectiveTTL > ErrorCacheTTL {
+		effectiveTTL = ErrorCacheTTL
+	}
 	ts, err := time.Parse(time.RFC3339, env.Snapshot.MeasuredAt)
-	if err != nil || now.Sub(ts) > ttl || now.Before(ts.Add(-5*time.Second)) {
+	if err != nil || now.Sub(ts) > effectiveTTL || now.Before(ts.Add(-5*time.Second)) {
 		return Snapshot{}, false
 	}
 	return env.Snapshot, true
 }
 
-func writeCache(path, key string, snap Snapshot) error {
-	data, err := json.Marshal(cachedEnvelope{CacheKey: key, Snapshot: snap})
+func writeCache(path, key string, hasError bool, snap Snapshot) error {
+	data, err := json.Marshal(cachedEnvelope{CacheKey: key, HasError: hasError, Snapshot: snap})
 	if err != nil {
 		return err
 	}

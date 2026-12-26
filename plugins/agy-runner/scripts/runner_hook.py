@@ -113,10 +113,15 @@ def format_markdown(snap: dict) -> str:
 
 
 def _problem_key(snap: dict) -> str:
+    """Stable problem identity ignoring dynamic display text (e.g. changing free GB)."""
     problems = snap.get("problems") or []
     if not problems:
         return ""
-    return "|".join(sorted(f"{p.get('kind')}:{p.get('runner', '')}:{p.get('text', '')}" for p in problems))
+    keys = sorted({
+        f"{p.get('kind', '')}:{p.get('repo', '')}:{p.get('runner', '')}"
+        for p in problems
+    })
+    return "|".join(keys)
 
 
 def _user_only_step(markdown: str) -> dict:
@@ -135,15 +140,30 @@ def _user_only_step(markdown: str) -> dict:
     }
 
 
-def _fetch_status(cwd: str) -> dict | None:
+def _status_command_params(event: str, cwd: str) -> tuple[list[str], float]:
+    """Choose cache TTL and subprocess timeout aligned inside hooks.json limits."""
     gaffer_bin = os.environ.get("GAFFER_BIN") or shutil.which("gaffer") or ""
     if not gaffer_bin:
-        return None
-    cmd = [gaffer_bin, "runner", "status", "--json"]
+        return [], 0.0
+    if event == "PreInvocation":
+        # Accept a slightly older cached reading (5m) and cap runtime at 3s
+        # (well under hooks.json's 5s limit) so user turns aren't held up.
+        ttl, timeout = "5m", 3.0
+    else:
+        # SessionStart runs once per session; cap at 7s (under hooks.json's 10s limit).
+        ttl, timeout = "30s", 7.0
+    cmd = [gaffer_bin, "runner", "status", "--json", "--cache-ttl", ttl]
     if cwd:
         cmd.extend(["--dir", cwd])
+    return cmd, timeout
+
+
+def _fetch_status(event: str, cwd: str) -> dict | None:
+    cmd, timeout = _status_command_params(event, cwd)
+    if not cmd:
+        return None
     try:
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=8, check=False)
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
         if res.returncode != 0 or not res.stdout.strip():
             return None
         data = json.loads(res.stdout)
@@ -163,7 +183,7 @@ def handle(payload: dict, snap: dict | None = None) -> dict:
             return {}
 
     if snap is None:
-        snap = _fetch_status(cwd)
+        snap = _fetch_status(event, cwd)
     if snap is None:
         return {}
 

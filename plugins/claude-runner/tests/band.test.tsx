@@ -1,6 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
+import { diffProblemToasts } from '../hooks/register'
 import type { Snapshot } from '../types'
 
 const BAND = {
@@ -104,4 +105,32 @@ test('failed poll hides stale reading', async ($, on) => {
   expect(await ui.find({ type: 'Text', text: /9G free/ })).toBeUndefined()
   expect(await ui.find({ type: 'Link' })).toBeUndefined()
   await ui.unmount()
+})
+
+test('fluctuating low-disk does not repeat toasts, while a second offline runner does toast', () => {
+  const step1 = diffProblemToasts(new Set(), [
+    { severity: 'warning', kind: 'low_disk', text: 'disk low, 4.9G free' },
+  ])
+  expect(step1.toasts).toEqual(['CI runner: disk low, 4.9G free'])
+
+  // Disk fluctuates 4.9G -> 4.6G: same stable key, no duplicate toast.
+  const step2 = diffProblemToasts(step1.nextKeys, [
+    { severity: 'warning', kind: 'low_disk', text: 'disk low, 4.6G free' },
+  ])
+  expect(step2.toasts).toEqual([])
+
+  // First runner goes offline while disk is still low: toasts only the new runner problem.
+  const step3 = diffProblemToasts(step2.nextKeys, [
+    { severity: 'error', kind: 'runner_offline', repo: 'meseer/fistful-api', runner: 'fistful-api-ci', text: 'fistful-api-ci offline' },
+    { severity: 'warning', kind: 'low_disk', text: 'disk low, 4.5G free' },
+  ])
+  expect(step3.toasts).toEqual(['CI runner: fistful-api-ci offline'])
+
+  // Second runner goes offline while the first is still offline: toasts the second runner!
+  const step4 = diffProblemToasts(step3.nextKeys, [
+    { severity: 'error', kind: 'runner_offline', repo: 'meseer/fistful-api', runner: 'fistful-api-ci', text: 'fistful-api-ci offline' },
+    { severity: 'error', kind: 'runner_offline', repo: 'meseer/pitchside', runner: 'ci-runner', text: 'ci-runner offline' },
+    { severity: 'warning', kind: 'low_disk', text: 'disk low, 4.4G free' },
+  ])
+  expect(step4.toasts).toEqual(['CI runner: ci-runner offline'])
 })

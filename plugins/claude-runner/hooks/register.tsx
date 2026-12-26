@@ -26,10 +26,27 @@ function topProblem(s: Snapshot): Problem | null {
   return s.problems.find(p => p.severity === 'error') ?? s.problems[0] ?? null
 }
 
+// Stable identity key for a problem: ignores dynamic text (such as free GB or error strings)
+// so fluctuating disk space doesn't repeatedly toast, while a second offline runner does.
+export const problemKey = (p: Problem) => `${p.kind}:${p.repo ?? ''}:${p.runner ?? ''}`
+
+export function diffProblemToasts(prevKeys: Set<string>, problems: Problem[]): { nextKeys: Set<string>; toasts: string[] } {
+  const nextKeys = new Set<string>()
+  const toasts: string[] = []
+  for (const p of problems || []) {
+    const k = problemKey(p)
+    nextKeys.add(k)
+    if (!prevKeys.has(k)) {
+      toasts.push(`CI runner: ${p.text}`)
+    }
+  }
+  return { nextKeys, toasts }
+}
+
 const minutes = (since: string) => `${Math.max(0, Math.round((Date.now() - Date.parse(since)) / 60_000))}m`
 
 let inFlight = false
-let lastProblem: string | null = null
+let seenProblems = new Set<string>()
 
 async function poll($: EngineInterface) {
   if (inFlight) return
@@ -43,12 +60,11 @@ async function poll($: EngineInterface) {
     await update($, snapshot, () => next)
     if ((await read($, error)) !== null) await update($, error, () => null)
 
-    const p = topProblem(next)
-    const nowText = p?.text ?? null
-    if (nowText && nowText !== lastProblem) {
-      $.ui.toast(`CI runner: ${nowText}`)
+    const { nextKeys, toasts } = diffProblemToasts(seenProblems, next.problems || [])
+    for (const msg of toasts) {
+      $.ui.toast(msg)
     }
-    lastProblem = nowText
+    seenProblems = nextKeys
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     await update($, error, () => msg.slice(0, 80))
