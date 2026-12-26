@@ -41,6 +41,7 @@ func TestCreateViaManifestRoundTripAndCSRF(t *testing.T) {
 	}
 
 	redirectCh := make(chan string, 1)
+	callbackBodyCh := make(chan string, 1)
 	creds, err := CreateViaManifest(context.Background(), ManifestSpec{
 		Name:         "acme-gaffer",
 		Organization: "acme",
@@ -50,11 +51,13 @@ func TestCreateViaManifestRoundTripAndCSRF(t *testing.T) {
 		},
 		APIBaseURL: api.URL,
 	}, CreateOptions{
-		Out:             &out,
-		HTTPClient:      api.Client(),
-		RedirectToRepo:  true,
-		InstallTargetID: 12345,
-		InstallRepoID:   67890,
+		Out:                  &out,
+		HTTPClient:           api.Client(),
+		RedirectToRepo:       true,
+		InstallTargetID:      12345,
+		InstallRepoID:        67890,
+		InstallInstruction:   "Verify ONLY 'fistful-api' is selected before clicking Install.",
+		RedirectDelaySeconds: 7,
 		OpenURL: func(_ context.Context, startURL string) error {
 			go func() {
 				resp, err := client.Get(startURL)
@@ -84,10 +87,13 @@ func TestCreateViaManifestRoundTripAndCSRF(t *testing.T) {
 					badResp.Body.Close()
 				}
 
-				// 2. Valid state + code completes manifest conversion and redirects to pre-scoped install URL.
+				// 2. Valid state + code renders the in-browser instruction page with countdown redirect.
 				okResp, err := client.Get(cbURL + "?state=" + state + "&code=test-code-123")
 				if err == nil {
+					var cbBody bytes.Buffer
+					_, _ = cbBody.ReadFrom(okResp.Body)
 					redirectCh <- okResp.Header.Get("Location")
+					callbackBodyCh <- cbBody.String()
 					okResp.Body.Close()
 				}
 			}()
@@ -97,14 +103,23 @@ func TestCreateViaManifestRoundTripAndCSRF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateViaManifest failed: %v", err)
 	}
-	wantRedirect := "https://github.com/apps/meseer-gaffer/installations/new/permissions?suggested_target_id=12345&repository_ids[]=67890"
+	wantInstall := "https://github.com/apps/meseer-gaffer/installations/new/permissions?suggested_target_id=12345&amp;repository_ids[]=67890"
 	select {
-	case redirectLoc := <-redirectCh:
-		if redirectLoc != wantRedirect {
-			t.Fatalf("callback redirect = %q, want %q", redirectLoc, wantRedirect)
+	case cbBody := <-callbackBodyCh:
+		<-redirectCh
+		for _, want := range []string{
+			"Verify ONLY &#39;fistful-api&#39; is selected before clicking Install.",
+			wantInstall,
+			"https://github.com/organizations/acme/settings/apps/meseer-gaffer",
+			`<strong id="secs">7</strong>`,
+			"Pause",
+		} {
+			if !strings.Contains(cbBody, want) {
+				t.Fatalf("callback page missing %q:\n%s", want, cbBody)
+			}
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatalf("timed out waiting for callback redirect header")
+		t.Fatalf("timed out waiting for callback page")
 	}
 	if creds.ClientID != "Iv23liABCDEF123456" || creds.BotLogin() != "meseer-gaffer[bot]" || !strings.Contains(creds.PEM, "PRIVATE KEY") {
 		t.Fatalf("unexpected credentials: %+v", creds)

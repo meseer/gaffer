@@ -59,6 +59,8 @@ outputs:
     value: ${{ steps.ctx.outputs.same_repo }}
   avatar:
     value: ${{ steps.ctx.outputs.avatar }}
+  custom_prompt:
+    value: ${{ steps.ctx.outputs.custom_prompt }}
   author_provider:
     value: ${{ steps.route.outputs.author_provider }}
   demoted_provider:
@@ -142,8 +144,10 @@ runs:
         fi
         if [ -f "$CONFIG_DIR/.github/review/prompt.md" ]; then
           cp "$CONFIG_DIR/.github/review/prompt.md" "$CONFIG_DIR/.gaffer/prompt.md"
+          echo "custom_prompt=true" >> "$GITHUB_OUTPUT"
         else
           cp "$modules/review/prompt-base.md" "$CONFIG_DIR/.gaffer/prompt.md"
+          echo "custom_prompt=false" >> "$GITHUB_OUTPUT"
           if [ -f "$CONFIG_DIR/.github/review/instructions.md" ]; then
             printf '\n\n## Repository-specific instructions\n\n' >> "$CONFIG_DIR/.gaffer/prompt.md"
             cat "$CONFIG_DIR/.github/review/instructions.md" >> "$CONFIG_DIR/.gaffer/prompt.md"

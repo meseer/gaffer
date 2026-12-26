@@ -19,6 +19,8 @@ author_provider=${AUTHOR_PROVIDER:-}
 reviewer_provider=${REVIEWER_PROVIDER:-}
 avatar_mode=${AVATAR_MODE:-off}
 diff_file=${DIFF_FILE:-}
+custom_prompt=${CUSTOM_PROMPT:-false}
+prior_inline_ids_file=${PRIOR_INLINE_IDS_FILE:-}
 repo=${GITHUB_REPOSITORY:-$(git remote get-url origin | sed -E 's#\.git$##; s#.*[/:]([^/]+/[^/]+)$#\1#')}
 target=${TARGET_URL:-https://github.com/$repo/pull/$NUMBER}
 
@@ -120,20 +122,26 @@ data=$(jq -c \
   "$RESULT" \
   | python3 -c 'import base64, sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')
 
-python3 "$here/render.py" \
-  --result "$RESULT" \
-  --diff "$diff_file" \
-  --repo "$repo" \
-  --head "$HEAD" \
-  --footer "$footer" \
-  --marker "$marker" \
-  --data-b64 "$data" \
-  --avatar "$avatar_mode" \
-  --reviewer-provider "$reviewer_provider" \
-  --number "$NUMBER" \
-  --round "$ROUND" \
-  --out-review "$review_json" \
+render_args=(
+  --result "$RESULT"
+  --diff "$diff_file"
+  --repo "$repo"
+  --head "$HEAD"
+  --footer "$footer"
+  --marker "$marker"
+  --data-b64 "$data"
+  --avatar "$avatar_mode"
+  --reviewer-provider "$reviewer_provider"
+  --number "$NUMBER"
+  --round "$ROUND"
+  --prior-inline-ids "$prior_inline_ids_file"
+  --out-review "$review_json"
   --out-fallback "$fallback_body"
+)
+if [ "$custom_prompt" = "true" ]; then
+  render_args+=(--custom-prompt)
+fi
+python3 "$here/render.py" "${render_args[@]}"
 
 post_pr_review "$review_json" "$fallback_body"
 

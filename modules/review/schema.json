@@ -11,6 +11,10 @@
       "type": "string",
       "description": "Short compatibility & rollback summary (required on high tier, empty string otherwise)."
     },
+    "outside_pr": {
+      "type": "string",
+      "description": "Optional note on major pre-existing problems spotted outside this PR; empty string if none."
+    },
     "findings": {
       "type": "array",
       "items": {

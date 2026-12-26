@@ -112,5 +112,6 @@ introduced each).
 Return JSON matching `schema.json`:
 - `verdict`: one plain-language line (e.g. `"No blocking findings."` or `"2 blocking findings: ..."`).
 - `compatibility`: short **Compatibility** paragraph on `high` tier naming what existing callers/data/deployments see (even if nothing breaks); empty string on `normal`/`light`.
+- `outside_pr`: optional note on major pre-existing problems spotted outside this PR; empty string if none.
 - `findings`: structured array of every finding (including carried-forward `resolved` ones on later rounds), with `file`, `line`, `start_line`, `what_happens`, `why`, `fix`, and `resolution` populated clearly in plain Markdown prose (no code-fenced prose blocks).
-- `comment`: concise fallback Markdown summary (verdict + brief summary; `gaffer` formats the full comment and inline diff comments deterministically from `verdict`, `findings`, and `compatibility`). No praise, no PR summary, no filler.
+- `comment`: concise fallback Markdown summary (verdict + brief summary; `gaffer` formats the full comment and inline diff comments deterministically from `verdict`, `findings`, `compatibility`, and `outside_pr`). No praise, no PR summary, no filler.

@@ -151,6 +151,10 @@ class ContextSh(unittest.TestCase):
         self.assertLess(thread.index("Addressed F1."), thread.index("Round 2 PR review"))
         self.assertLess(thread.index("Round 2 PR review"), thread.index("**F2"))
         self.assertLess(thread.index("**F2"), thread.index("Fixed in next commit."))
+        # Verify prior-inline-ids.txt records F2 from the trusted prior inline comment
+        with open(os.path.join(self.out_dir, "prior-inline-ids.txt")) as f:
+            prior_ids = [line.strip() for line in f if line.strip()]
+        self.assertEqual(prior_ids, ["F2"])
 
 
 if __name__ == "__main__":

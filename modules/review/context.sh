@@ -91,6 +91,26 @@ earlier=$(jq -s --arg owner "${repo%%/*}" --arg bot "$bot_login" --arg marker "$
 ' "$out/comments.json" "$out/reviews.json")
 echo $((earlier + 1)) > "$out/round.txt"
 
+# Record finding IDs already posted inline in prior trusted reviews so later rounds
+# carry them over in the review body rather than opening duplicate inline threads.
+jq -rs --arg owner "${repo%%/*}" --arg bot "$bot_login" --arg marker "$marker" '
+  def is_trusted:
+    (.user.login == "github-actions[bot]" or .user.login == $bot or .user.login == $owner);
+  def has_marker:
+    ((.body // "") | test("(?m)^<!-- " + $marker));
+
+  (.[0] // []) as $reviews |
+  (.[1] // []) as $inline_comments |
+  ([$reviews[] | select(is_trusted and has_marker) | .id]) as $reviewer_review_ids |
+  [
+    $inline_comments[]
+    | select(is_trusted and (.pull_request_review_id as $rid | ($reviewer_review_ids | index($rid)) != null))
+    | (.body // "")
+    | [scan("^\\*\\*(F[0-9]+)\\b")][0][0]
+    | select(. != null)
+  ] | unique | .[]
+' "$out/reviews.json" "$out/review-comments.json" > "$out/prior-inline-ids.txt"
+
 printf 'number=%s\nhead=%s\ntier=%s\nround=%s\nsame_repo=%s\n' \
   "$number" \
   "$(jq -r .headRefOid "$out/pr.json")" \

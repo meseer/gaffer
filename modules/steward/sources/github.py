@@ -42,6 +42,23 @@ def _hidden_payload(body: str, marker: str) -> dict | None:
         return None
 
 
+def _load_json_array(raw: str) -> list[dict]:
+    """Parse JSON array output from `gh api --paginate` (handles concatenated multi-page arrays)."""
+    decoder = json.JSONDecoder()
+    items: list[dict] = []
+    idx = 0
+    length = len(raw)
+    while idx < length:
+        while idx < length and raw[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        chunk, idx = decoder.raw_decode(raw, idx)
+        if isinstance(chunk, list):
+            items.extend(chunk)
+    return items
+
+
 def merged_prs(repo: str, since: str, review_marker: str = "gaffer-review-data", cwd: Path | None = None) -> list[dict]:
     """Return PRs merged into `repo` after `since` (ISO-8601), with latest review findings."""
     raw = _gh(
@@ -54,17 +71,26 @@ def merged_prs(repo: str, since: str, review_marker: str = "gaffer-review-data",
     )
     prs = json.loads(raw)
     owner = repo.split("/")[0]
+    trusted = trusted_review_authors(owner)
     out: list[dict] = []
     for pr in sorted(prs, key=lambda p: p["mergedAt"]):
         if pr["mergedAt"] <= since:
             continue
-        comments = json.loads(_gh(["api", f"repos/{repo}/issues/{pr['number']}/comments", "--paginate"], cwd=cwd))
-        trusted = trusted_review_authors(owner)
+        comments = _load_json_array(_gh(["api", f"repos/{repo}/issues/{pr['number']}/comments", "--paginate"], cwd=cwd))
+        reviews = _load_json_array(_gh(["api", f"repos/{repo}/pulls/{pr['number']}/reviews", "--paginate"], cwd=cwd))
+        entries: list[tuple[str, dict]] = []
+        for c in comments:
+            entries.append((c.get("created_at") or "", c))
+        for r in reviews:
+            submitted = r.get("submitted_at") or ""
+            if submitted:
+                entries.append((submitted, r))
+        entries.sort(key=lambda pair: pair[0])
         rounds = [
             data
-            for c in comments
-            if c.get("user", {}).get("login") in trusted
-            for data in [_hidden_payload(c.get("body") or "", review_marker)]
+            for _, item in entries
+            if (item.get("user") or {}).get("login") in trusted
+            for data in [_hidden_payload(item.get("body") or "", review_marker)]
             if data is not None
         ]
         out.append({

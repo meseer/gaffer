@@ -160,9 +160,10 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 				"actions":       "write",
 			},
 		}, ghapp.CreateOptions{
-			Out:             a.Out,
-			RedirectToRepo:  true,
-			InstallTargetID: targetID,
+			Out:                a.Out,
+			RedirectToRepo:     true,
+			InstallTargetID:    targetID,
+			InstallInstruction: "On the next GitHub page, select 'All repositories' and click Install. This App is read-only on Contents and will be reused automatically for every future repo.",
 			OpenURL: func(c context.Context, u string) error {
 				return ghapp.OpenBrowser(c, a.Exec, u)
 			},
@@ -404,6 +405,11 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.Out, "   %s\n", st.Dim("2) On the next page, select 'Only select repositories' -> "+repoName+" -> Install (keeps blast radius to 1 repo)."))
 	}
 
+	installInstruction := fmt.Sprintf("On the next GitHub page, select 'Only select repositories' -> '%s' and click Install so this write-capable merge App stays scoped strictly to %s.", repoName, repo)
+	if targetID > 0 && repoID > 0 {
+		installInstruction = fmt.Sprintf("On the next GitHub page, verify ONLY '%s' is selected under 'Only select repositories' and click Install (keeps write access strictly to %s).", repoName, repo)
+	}
+
 	creds, err := a.createGitHubApp(ctx, ghapp.ManifestSpec{
 		Name:         name,
 		HomepageURL:  "https://github.com/meseer/gaffer",
@@ -414,10 +420,11 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 			"workflows":     "write",
 		},
 	}, ghapp.CreateOptions{
-		Out:             a.Out,
-		RedirectToRepo:  true,
-		InstallTargetID: targetID,
-		InstallRepoID:   repoID,
+		Out:                a.Out,
+		RedirectToRepo:     true,
+		InstallTargetID:    targetID,
+		InstallRepoID:      repoID,
+		InstallInstruction: installInstruction,
 		OpenURL: func(c context.Context, u string) error {
 			return ghapp.OpenBrowser(c, a.Exec, u)
 		},

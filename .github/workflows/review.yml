@@ -116,6 +116,7 @@ jobs:
       round: ${{ steps.prep.outputs.round }}
       same_repo: ${{ steps.prep.outputs.same_repo }}
       avatar: ${{ steps.prep.outputs.avatar }}
+      custom_prompt: ${{ steps.prep.outputs.custom_prompt }}
       author_provider: ${{ steps.prep.outputs.author_provider }}
       demoted_provider: ${{ steps.prep.outputs.demoted_provider }}
       provider_order: ${{ steps.prep.outputs.provider_order }}
@@ -197,6 +198,7 @@ jobs:
             thread.md
             round.txt
             tier.txt
+            prior-inline-ids.txt
             config/
           retention-days: 14
 
@@ -571,6 +573,8 @@ jobs:
           author_provider: ${{ needs.context.outputs.author_provider }}
           diff_file: .review-context/diff.patch
           avatar: ${{ needs.context.outputs.avatar }}
+          custom_prompt: ${{ needs.context.outputs.custom_prompt }}
+          prior_inline_ids_file: .review-context/prior-inline-ids.txt
           reviewer_provider: >-
             ${{ needs.antigravity.outputs.result != '' && 'antigravity' ||
                 needs.claude.outputs.result != '' && 'claude' ||

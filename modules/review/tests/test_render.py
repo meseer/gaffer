@@ -131,6 +131,103 @@ class RenderTest(unittest.TestCase):
         self.assertIn(a1, render.AVATARS)
         self.assertEqual(a1, a2)
 
+    def test_escalated_and_open_resolution_outside_pr_and_prior_inline_dedup(self):
+        """F2, F3 (outside_pr), F4 (reply hint), F5 (no duplicate inline threads across rounds)."""
+        result = {
+            "verdict": "1 escalated blocking finding and 1 new issue.",
+            "compatibility": "Backward compatible.",
+            "outside_pr": "Pre-existing retry loop in worker.ts has no jitter.",
+            "findings": [
+                {
+                    "id": "F1",
+                    "label": "blocking",
+                    "standard": "NONE",
+                    "title": "Disputed lock",
+                    "status": "escalated",
+                    "resolution": "Author prefers speed; I recommend keeping the lock to prevent races.",
+                    "file": "src/uploader.ts",
+                    "line": 32,
+                    "what_happens": "Two writers race.",
+                    "why": "Corrupts state.",
+                    "fix": "Acquire lock.",
+                },
+                {
+                    "id": "F2",
+                    "label": "issue",
+                    "standard": "NONE",
+                    "title": "Still open check",
+                    "status": "open",
+                    "resolution": "Commit abcd fixed path A but missed path B.",
+                    "file": "src/uploader.ts",
+                    "line": 33,
+                    "what_happens": "Path B panics.",
+                    "why": "Unhandled nil.",
+                    "fix": "Guard nil on path B.",
+                },
+            ],
+            "comment": "",
+        }
+        payload, fallback = render.render_review(
+            result,
+            diff_text=SAMPLE_DIFF,
+            repo="meseer/fistful-api",
+            head="a" * 40,
+            footer="<sub>Round 2</sub>",
+            marker="gaffer-review",
+            data_b64="DATA",
+            round_num="2",
+            prior_inline_ids={"F1"},
+        )
+        # F5: F1 was already posted inline in round 1 -> carried over in body; only new F2 goes inline.
+        self.assertEqual(len(payload["comments"]), 1)
+        self.assertIn("**F2 — `issue`:**", payload["comments"][0]["body"])
+        self.assertIn("**Still open:** Commit abcd fixed path A but missed path B.", payload["comments"][0]["body"])
+        # F2: F1 keeps [escalated] status and trade-off explanation in body and fallback.
+        self.assertIn("**F1** `blocking` **[escalated]**", payload["body"])
+        self.assertIn("**Escalated:** Author prefers speed", payload["body"])
+        self.assertIn("**Escalated:** Author prefers speed", fallback)
+        # F3: outside_pr renders in both review body and fallback.
+        self.assertIn("### Outside this PR", payload["body"])
+        self.assertIn("worker.ts", payload["body"])
+        # F4: inline reply hint appears in review body when inline comments exist, not in issue-comment fallback.
+        self.assertIn("Reply in one PR comment", payload["body"])
+        self.assertNotIn("Reply in one PR comment", fallback)
+
+    def test_custom_prompt_flag_always_preserves_comment_even_with_structured_fields(self):
+        """F3: custom prompt.md repos keep `comment` verbatim even when the model fills new schema fields."""
+        result = {
+            "verdict": "1 issue.",
+            "compatibility": "No API break.",
+            "findings": [
+                {
+                    "id": "F1",
+                    "label": "issue",
+                    "standard": "STD-1",
+                    "title": "Custom finding",
+                    "status": "open",
+                    "file": "src/uploader.ts",
+                    "line": 32,
+                    "what_happens": "Structured detail.",
+                    "why": "Contract.",
+                    "fix": "Change X.",
+                }
+            ],
+            "comment": "Custom pitchside-formatted review body with custom sections.",
+        }
+        payload, fallback = render.render_review(
+            result,
+            diff_text=SAMPLE_DIFF,
+            repo="meseer/pitchside",
+            head="c" * 40,
+            footer="<sub>Round 1</sub>",
+            marker="pitchside-review",
+            data_b64="DATA",
+            custom_prompt=True,
+        )
+        self.assertEqual(payload["comments"], [])
+        self.assertIn("Custom pitchside-formatted review body with custom sections.", payload["body"])
+        self.assertEqual(payload["body"], fallback)
+
 
 if __name__ == "__main__":
     unittest.main()

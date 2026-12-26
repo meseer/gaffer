@@ -68,13 +68,15 @@ func (c AppCredentials) BotLogin() string {
 
 // CreateOptions controls the local manifest server and browser handoff.
 type CreateOptions struct {
-	Out             io.Writer
-	HTTPClient      *http.Client
-	Timeout         time.Duration // default: 5 minutes
-	OpenURL         func(ctx context.Context, rawURL string) error
-	RedirectToRepo  bool  // redirect browser directly to the App installation page after creation
-	InstallTargetID int64 // optional GitHub user/org ID for suggested_target_id
-	InstallRepoID   int64 // optional GitHub repo ID for repository_ids[] (pre-selects single repo)
+	Out                  io.Writer
+	HTTPClient           *http.Client
+	Timeout              time.Duration // default: 5 minutes
+	OpenURL              func(ctx context.Context, rawURL string) error
+	RedirectToRepo       bool   // redirect browser directly to the App installation page after creation
+	InstallTargetID      int64  // optional GitHub user/org ID for suggested_target_id
+	InstallRepoID        int64  // optional GitHub repo ID for repository_ids[] (pre-selects single repo)
+	InstallInstruction   string // clear in-browser instruction shown before redirecting to GitHub Install
+	RedirectDelaySeconds int    // countdown seconds before auto-redirect when InstallInstruction is set (default: 6)
 }
 
 var nonAppNameCharRe = regexp.MustCompile(`[^A-Za-z0-9 _-]+`)
@@ -189,6 +191,80 @@ var startPageTmpl = template.Must(template.New("start").Parse(`<!doctype html>
 </html>
 `))
 
+var callbackPageTmpl = template.Must(template.New("callback").Parse(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>GitHub App created — gaffer</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 580px; margin: 4rem auto; padding: 0 1.25rem; color: #1f2328; line-height: 1.5; }
+    .card { border: 1px solid #d0d7de; border-radius: 12px; padding: 1.5rem 1.75rem; background: #fff; box-shadow: 0 1px 3px rgba(31,35,40,0.06); }
+    .callout { background: #ddf4ff; border: 1px solid #54aeff; border-radius: 8px; padding: 0.9rem 1.1rem; margin: 1rem 0 1.25rem; font-size: 15px; }
+    .actions { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-top: 1rem; }
+    .btn { display: inline-block; background: #1f883d; color: #fff; text-decoration: none; font-weight: 600; padding: 0.6rem 1.1rem; border-radius: 6px; border: none; cursor: pointer; font-size: 14px; }
+    .btn:hover { background: #1a7f37; }
+    .btn-secondary { background: #f6f8fa; color: #24292f; border: 1px solid #d0d7de; font-weight: 500; }
+    .btn-secondary:hover { background: #eaeef2; }
+    .muted { color: #57606a; font-size: 13px; margin-top: 1rem; }
+    code { background: #f6f8fa; padding: 0.15rem 0.35rem; border-radius: 4px; font-size: 0.92em; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2 style="margin-top:0;">✓ GitHub App created: <code>{{.Slug}}</code></h2>
+    <p>Credentials have been handed back to <code>gaffer</code>.</p>
+    {{if .Instruction}}
+    <div class="callout">
+      <strong>Next step:</strong> {{.Instruction}}
+    </div>
+    {{end}}
+    <div class="actions">
+      <a id="continue-btn" class="btn" href="{{.InstallURL}}">Continue to GitHub Install →</a>
+      {{if .AutoRedirect}}
+      <button id="pause-btn" type="button" class="btn btn-secondary">Pause</button>
+      <span id="countdown-text" class="muted" style="margin-top:0;">Redirecting in <strong id="secs">{{.DelaySeconds}}</strong>s…</span>
+      {{end}}
+    </div>
+    {{if .SettingsURL}}
+    <p class="muted">Optional: GitHub's API doesn't allow setting avatars automatically. After installing, you can pick a mascot from <a href="https://github.com/meseer/gaffer/tree/main/assets/avatars" target="_blank" rel="noopener">gaffer's avatar pack</a> and upload it in <a href="{{.SettingsURL}}" target="_blank" rel="noopener">App settings</a>.</p>
+    {{end}}
+  </div>
+  {{if .AutoRedirect}}
+  <script>
+    (function () {
+      var remaining = {{.DelaySeconds}};
+      var paused = false;
+      var secsEl = document.getElementById('secs');
+      var textEl = document.getElementById('countdown-text');
+      var pauseBtn = document.getElementById('pause-btn');
+      var target = document.getElementById('continue-btn').href;
+      pauseBtn.addEventListener('click', function () {
+        paused = !paused;
+        pauseBtn.textContent = paused ? 'Resume' : 'Pause';
+        if (paused) {
+          textEl.textContent = 'Auto-redirect paused.';
+        } else {
+          textEl.innerHTML = 'Redirecting in <strong id="secs">' + remaining + '</strong>s…';
+          secsEl = document.getElementById('secs');
+        }
+      });
+      var timer = setInterval(function () {
+        if (paused) return;
+        remaining -= 1;
+        if (remaining <= 0) {
+          clearInterval(timer);
+          window.location.href = target;
+          return;
+        }
+        if (secsEl) secsEl.textContent = String(remaining);
+      }, 1000);
+    })();
+  </script>
+  {{end}}
+</body>
+</html>
+`))
+
 // CreateViaManifest runs GitHub's 1-click App Manifest flow over a temporary 127.0.0.1
 // HTTP listener and returns the minted App credentials directly in memory.
 func CreateViaManifest(ctx context.Context, spec ManifestSpec, opts CreateOptions) (AppCredentials, error) {
@@ -297,15 +373,33 @@ func CreateViaManifest(ctx context.Context, spec ManifestSpec, opts CreateOption
 			return
 		}
 		installURL := InstallURLForRepo(host, creds.Slug, opts.InstallTargetID, opts.InstallRepoID)
-		if opts.RedirectToRepo && creds.Slug != "" {
+		if opts.RedirectToRepo && creds.Slug != "" && strings.TrimSpace(opts.InstallInstruction) == "" {
 			http.Redirect(w, r, installURL, http.StatusFound)
 		} else {
+			delay := opts.RedirectDelaySeconds
+			if delay <= 0 {
+				delay = 6
+			}
+			settingsURL := ""
+			if creds.Slug != "" {
+				settingsURL = AppSettingsURL(host, spec.Organization, creds.Slug)
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			fmt.Fprintf(w, `<!doctype html><html><body style="font-family: -apple-system, sans-serif; max-width: 540px; margin: 4rem auto; padding: 0 1rem;">
-<h2>✓ GitHub App created (%s)</h2>
-<p>Credentials have been handed back to <code>gaffer</code>.</p>
-<p><a href="%s">Install the App on your repository →</a></p>
-</body></html>`, template.HTMLEscapeString(creds.Slug), template.HTMLEscapeString(installURL))
+			_ = callbackPageTmpl.Execute(w, struct {
+				Slug         string
+				Instruction  string
+				InstallURL   string
+				SettingsURL  string
+				AutoRedirect bool
+				DelaySeconds int
+			}{
+				Slug:         creds.Slug,
+				Instruction:  strings.TrimSpace(opts.InstallInstruction),
+				InstallURL:   installURL,
+				SettingsURL:  settingsURL,
+				AutoRedirect: opts.RedirectToRepo && creds.Slug != "",
+				DelaySeconds: delay,
+			})
 		}
 		finish(creds, nil)
 	})

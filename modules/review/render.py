@@ -182,8 +182,8 @@ def has_structured_findings(result: dict[str, Any]) -> bool:
             bool((f.get("what_happens") or "").strip() or (f.get("fix") or "").strip() or (f.get("why") or "").strip())
             for f in open_findings
         )
-    # No open findings: use deterministic rendering when compatibility is structured or comment is empty/plain.
-    if (result.get("compatibility") or "").strip():
+    # No open findings: use deterministic rendering when compatibility/outside_pr is structured or comment is empty/plain.
+    if (result.get("compatibility") or "").strip() or (result.get("outside_pr") or "").strip():
         return True
     if findings:
         return all(bool((f.get("resolution") or "").strip()) for f in findings)
@@ -193,10 +193,12 @@ def has_structured_findings(result: dict[str, Any]) -> bool:
 def _format_finding_details(f: dict[str, Any], repo: str, head: str, include_where: bool) -> str:
     fid = f.get("id", "F?")
     label = f.get("label", "issue")
+    status = (f.get("status") or "open").strip().lower()
+    status_tag = " **[escalated]**" if status == "escalated" else ""
     std = (f.get("standard") or "").strip()
     std_part = f" ({std})" if std and std.upper() != "NONE" else ""
     title = (f.get("title") or "").strip()
-    header = f"**{fid} — `{label}`{std_part}:** {title}"
+    header = f"**{fid} — `{label}`{std_part}{status_tag}:** {title}"
     parts = [header]
     if include_where:
         link = blob_link(repo, head, f.get("file", ""), f.get("line") or 0, f.get("start_line") or 0)
@@ -212,8 +214,13 @@ def _format_finding_details(f: dict[str, Any], repo: str, head: str, include_whe
         parts.append(f"**Why:** {why}")
     if fix:
         parts.append(f"**Fix:** {fix}")
-    if not (what or why or fix) and resolution:
-        parts.append(resolution)
+    if resolution:
+        if status == "escalated":
+            parts.append(f"**Escalated:** {resolution}")
+        elif what or why or fix:
+            parts.append(f"**Still open:** {resolution}")
+        else:
+            parts.append(resolution)
     return "\n\n".join(parts)
 
 
@@ -230,13 +237,15 @@ def render_review(
     reviewer_provider: str = "",
     number: str = "",
     round_num: str = "1",
+    custom_prompt: bool = False,
+    prior_inline_ids: set[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Build (github_review_payload, fallback_issue_comment_body)."""
     avatar_name = resolve_avatar(avatar_mode, reviewer_provider, seed=f"{repo}:{number}:{round_num}:{head}")
     badge = avatar_badge_html(avatar_name)
     tail = f"\n\n{footer}\n<!-- {marker} -->\n<!-- {marker}-head: {head} -->\n<!-- {marker}-data: {data_b64} -->\n"
 
-    if not has_structured_findings(result):
+    if custom_prompt or not has_structured_findings(result):
         raw_comment = (result.get("comment") or result.get("verdict") or "").strip()
         body = f"{badge}{raw_comment}{tail}"
         return {"commit_id": head, "event": "COMMENT", "body": body, "comments": []}, body
@@ -244,6 +253,7 @@ def render_review(
     verdict = (result.get("verdict") or "").strip()
     findings = list(result.get("findings") or [])
     hunks = parse_diff_right_hunks(diff_text)
+    already_inlined = prior_inline_ids or set()
 
     open_findings = [f for f in findings if f.get("status") != "resolved"]
     resolved_findings = [f for f in findings if f.get("status") == "resolved"]
@@ -254,8 +264,9 @@ def render_review(
     body_findings: list[dict[str, Any]] = []
 
     for idx, f in enumerate(open_findings):
+        fid = (f.get("id") or "").strip()
         ok, valid_start = can_inline(hunks, f.get("file", ""), f.get("line"), f.get("start_line"))
-        if ok:
+        if ok and fid not in already_inlined:
             comment_obj: dict[str, Any] = {
                 "path": normalize_path(f["file"]),
                 "line": f["line"],
@@ -278,11 +289,13 @@ def render_review(
             for idx, f in enumerate(open_findings):
                 fid = f.get("id", "F?")
                 label = f.get("label", "issue")
+                status = (f.get("status") or "open").strip().lower()
+                status_part = " **[escalated]**" if status == "escalated" else ""
                 title = (f.get("title") or "").strip()
                 link = blob_link(repo, head, f.get("file", ""), f.get("line") or 0, f.get("start_line") or 0)
                 loc_part = f" · {link}" if link else ""
                 suffix = " *(inline)*" if (not expand_all and idx in inlined_indices) else ""
-                summary_lines.append(f"- **{fid}** `{label}`{loc_part} — {title}{suffix}")
+                summary_lines.append(f"- **{fid}** `{label}`{status_part}{loc_part} — {title}{suffix}")
             sections.append("### Open findings\n\n" + "\n".join(summary_lines))
 
             expanded = open_findings if expand_all else body_findings
@@ -299,9 +312,16 @@ def render_review(
                 res_lines.append(f"- **{fid}** (`{label}`) — **resolved:** {res}")
             sections.append("### Earlier findings\n\n" + "\n".join(res_lines))
 
+        outside_pr = (result.get("outside_pr") or "").strip()
+        if outside_pr:
+            sections.append(f"### Outside this PR\n\n{outside_pr}")
+
         compat = (result.get("compatibility") or "").strip()
         if compat:
             sections.append(f"### Compatibility\n\n{compat}")
+
+        if not expand_all and inline_comments:
+            sections.append("_Reply in one PR comment covering each finding ID (`F1`, `F2`, …) to start a new review round._")
 
         return "\n\n".join(sections) + tail
 
@@ -329,6 +349,8 @@ def main(argv: list[str]) -> int:
     p.add_argument("--reviewer-provider", default="")
     p.add_argument("--number", default="")
     p.add_argument("--round", default="1")
+    p.add_argument("--custom-prompt", action="store_true")
+    p.add_argument("--prior-inline-ids", default="")
     p.add_argument("--out-review", required=True)
     p.add_argument("--out-fallback", required=True)
     args = p.parse_args(argv)
@@ -339,6 +361,10 @@ def main(argv: list[str]) -> int:
     if args.diff and os.path.isfile(args.diff):
         with open(args.diff, encoding="utf-8", errors="replace") as f:
             diff_text = f.read()
+    prior_inline_ids: set[str] = set()
+    if args.prior_inline_ids and os.path.isfile(args.prior_inline_ids):
+        with open(args.prior_inline_ids, encoding="utf-8") as f:
+            prior_inline_ids = {line.strip() for line in f if line.strip()}
 
     review_payload, fallback_body = render_review(
         result,
@@ -352,6 +378,8 @@ def main(argv: list[str]) -> int:
         reviewer_provider=args.reviewer_provider,
         number=args.number,
         round_num=args.round,
+        custom_prompt=args.custom_prompt,
+        prior_inline_ids=prior_inline_ids,
     )
     with open(args.out_review, "w", encoding="utf-8") as f:
         json.dump(review_payload, f)
