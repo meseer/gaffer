@@ -128,13 +128,24 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	client := gh.Client{Exec: a.Exec}
+	// F4: verify repo access and gh auth before launching the browser manifest flow.
+	if _, err := client.SecretNames(ctx, repo); err != nil {
+		return fmt.Errorf("verify access to %s before configuring App: %w", repo, err)
+	}
+
 	creds := existing
 	if willCreate {
+		org := ""
+		if ownerType, err := client.OwnerType(ctx, owner); err == nil && strings.EqualFold(ownerType, "Organization") {
+			org = owner
+		}
 		fmt.Fprintf(a.Out, "%s Launching 1-click GitHub App creation for %s...\n", st.Cyan("->"), st.Bold(name))
 		fmt.Fprintf(a.Out, "   %s\n", st.Dim("Click 'Create GitHub App' in your browser, then install it on your repositories (one-time per account)."))
 		created, err := a.createGitHubApp(ctx, ghapp.ManifestSpec{
-			Name:        name,
-			HomepageURL: "https://github.com/meseer/gaffer",
+			Name:         name,
+			HomepageURL:  "https://github.com/meseer/gaffer",
+			Organization: org,
 			Permissions: map[string]string{
 				"contents":      "read",
 				"pull_requests": "write",
@@ -166,12 +177,15 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.Out, "%s Reusing saved review App %s from %s (pass --new to create another)\n", st.Cyan("->"), st.Bold(creds.BotLogin()), store.Description())
 	}
 
-	client := gh.Client{Exec: a.Exec}
 	if err := applyReviewAppToRepo(ctx, client, repo, creds); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.Out, "%s Configured %s on %s (%s, %s, %s)\n",
 		st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName)
+	if !willCreate && creds.Slug != "" {
+		fmt.Fprintf(a.Out, "   %s If %s is not installed on 'All repositories', add %s at: %s\n",
+			st.Dim("Note:"), creds.BotLogin(), repo, ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
+	}
 	return nil
 }
 
@@ -354,13 +368,27 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	client := gh.Client{Exec: a.Exec}
+	// F4 + F1: verify repo access and check for an existing DEPENDABOT_MERGE_TOKEN PAT before creating the App.
+	existingSecrets, err := client.SecretNames(ctx, repo)
+	if err != nil {
+		return fmt.Errorf("verify access to %s before creating merge App: %w", repo, err)
+	}
+	existingDepSecrets, _ := client.DependabotSecretNames(ctx, repo)
+
+	org := ""
+	if ownerType, err := client.OwnerType(ctx, owner); err == nil && strings.EqualFold(ownerType, "Organization") {
+		org = owner
+	}
+
 	fmt.Fprintf(a.Out, "%s Launching 1-click per-repo Dependabot merge App creation for %s (%s)...\n", st.Cyan("->"), st.Bold(repo), name)
 	fmt.Fprintf(a.Out, "   %s\n", st.Dim("1) Click 'Create GitHub App' in your browser."))
 	fmt.Fprintf(a.Out, "   %s\n", st.Dim("2) On the next page, select 'Only select repositories' -> "+repoName+" -> Install (keeps blast radius to 1 repo)."))
 
 	creds, err := a.createGitHubApp(ctx, ghapp.ManifestSpec{
-		Name:        name,
-		HomepageURL: "https://github.com/meseer/gaffer",
+		Name:         name,
+		HomepageURL:  "https://github.com/meseer/gaffer",
+		Organization: org,
 		Permissions: map[string]string{
 			"contents":      "write",
 			"pull_requests": "write",
@@ -377,7 +405,6 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 		return fmt.Errorf("create Dependabot merge App: %w", err)
 	}
 
-	client := gh.Client{Exec: a.Exec}
 	fmt.Fprintf(a.Out, "%s Storing %s and %s on %s (key kept in memory only)...\n", st.Cyan("->"), dependabotAppIDSecretName, dependabotAppKeySecretName, repo)
 	if err := client.SetSecret(ctx, repo, dependabotAppIDSecretName, creds.Identifier()); err != nil {
 		return fmt.Errorf("set %s on %s: %w", dependabotAppIDSecretName, repo, err)
@@ -388,6 +415,25 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.Out, "%s Configured per-repo merge App %s on %s (never expires, single-repo scope)\n", st.Green("✓"), creds.BotLogin(), repo)
 	fmt.Fprintf(a.Out, "   %s Finish installing the App ONLY on %s at: %s\n",
 		st.Dim("Install:"), repo, ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
+
+	// F1: warn if an older DEPENDABOT_MERGE_TOKEN PAT or pre-App caller workflow would shadow the new App.
+	if existingSecrets[dependabotMergeSecretName] || existingDepSecrets[dependabotMergeSecretName] {
+		fmt.Fprintf(a.Out, "%s %s is still set on %s and takes precedence over %s until deleted:\n",
+			st.Yellow("!"), dependabotMergeSecretName, repo, dependabotAppIDSecretName)
+		if existingSecrets[dependabotMergeSecretName] {
+			fmt.Fprintf(a.Out, "   gh secret delete %s --repo %s\n", dependabotMergeSecretName, repo)
+		}
+		if existingDepSecrets[dependabotMergeSecretName] {
+			fmt.Fprintf(a.Out, "   gh secret delete %s --app dependabot --repo %s\n", dependabotMergeSecretName, repo)
+		}
+	}
+	if localRepo, rErr := client.DetectRepoFromGit(ctx, *dir); rErr == nil && strings.EqualFold(localRepo, repo) {
+		wfPath := filepath.Join(*dir, ".github", "workflows", "dependabot-merge.yml")
+		if raw, rErr := os.ReadFile(wfPath); rErr == nil && !strings.Contains(string(raw), dependabotAppIDSecretName) {
+			fmt.Fprintf(a.Out, "%s %s does not pass %s yet; update it with: gaffer enable dependabot --force\n",
+				st.Yellow("!"), wfPath, dependabotAppIDSecretName)
+		}
+	}
 	return nil
 }
 

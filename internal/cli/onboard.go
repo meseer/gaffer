@@ -121,15 +121,25 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 
 	// Check optional CLAUDE_CODE_OAUTH_TOKEN secret and saved gaffer[bot] review App.
 	if secrets, err := client.SecretNames(ctx, repo); err == nil {
-		// Auto-apply saved per-account gaffer[bot] review App (0 browser clicks on new repos!).
+		// Auto-apply saved per-account gaffer[bot] review App (respecting confirm / reporting warnings).
 		if owner, _, oErr := gh.ValidateRepo(repo); oErr == nil && (!secrets[gafferAppIDSecretName] || !secrets[gafferAppKeySecretName]) {
 			store := ghapp.DefaultStore(a.Exec, a.HomeDir)
-			if creds, ok, lErr := store.Load(ctx, owner); lErr == nil && ok {
+			creds, ok, lErr := store.Load(ctx, owner)
+			if lErr != nil {
+				fmt.Fprintf(a.Out, "%s Could not load saved review App from %s: %v\n\n", st.Yellow("!"), store.Description(), lErr)
+			} else if ok && confirm("3b. Apply saved review App "+creds.BotLogin()+" to "+repo+"?", true) {
 				if *dryRun {
 					fmt.Fprintf(a.Out, "%s Would configure saved review App %s on %s\n\n", st.Dim("[dry-run]"), creds.BotLogin(), repo)
-				} else if err := applyReviewAppToRepo(ctx, client, repo, creds); err == nil {
-					fmt.Fprintf(a.Out, "%s Applied saved review App %s to %s (%s, %s, %s)\n\n",
+				} else if err := applyReviewAppToRepo(ctx, client, repo, creds); err != nil {
+					fmt.Fprintf(a.Out, "%s Could not apply saved review App %s to %s: %v\n\n", st.Yellow("!"), creds.BotLogin(), repo, err)
+				} else {
+					fmt.Fprintf(a.Out, "%s Applied saved review App %s to %s (%s, %s, %s)\n",
 						st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName)
+					if creds.Slug != "" {
+						fmt.Fprintf(a.Out, "   %s If %s is not installed on 'All repositories', add %s at: %s\n",
+							st.Dim("Note:"), creds.BotLogin(), repo, ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
+					}
+					fmt.Fprintln(a.Out)
 				}
 			}
 		}

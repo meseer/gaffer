@@ -41,7 +41,8 @@ func TestCreateViaManifestRoundTripAndCSRF(t *testing.T) {
 	}
 
 	creds, err := CreateViaManifest(context.Background(), ManifestSpec{
-		Name: "meseer-gaffer",
+		Name:         "acme-gaffer",
+		Organization: "acme",
 		Permissions: map[string]string{
 			"contents":      "read",
 			"pull_requests": "write",
@@ -61,21 +62,27 @@ func TestCreateViaManifestRoundTripAndCSRF(t *testing.T) {
 				_, _ = body.ReadFrom(resp.Body)
 				resp.Body.Close()
 
-				// Extract redirect_url from the HTML-escaped manifest payload.
-				re := regexp.MustCompile(`http://127\.0\.0\.1:\d+/callback\?state=[0-9a-f]+`)
-				cbURL := re.FindString(body.String())
+				// F7: verify state is on the GitHub form action URL and redirect_url is plain /callback.
+				actionRe := regexp.MustCompile(`https://github\.com/organizations/acme/settings/apps/new\?state=([0-9a-f]+)`)
+				m := actionRe.FindStringSubmatch(body.String())
+				if len(m) != 2 {
+					return
+				}
+				state := m[1]
+				cbRe := regexp.MustCompile(`http://127\.0\.0\.1:\d+/callback`)
+				cbURL := cbRe.FindString(body.String())
 				if cbURL == "" {
 					return
 				}
 
 				// 1. Wrong state must be rejected with 400 (CSRF guard).
-				badResp, err := client.Get(strings.Replace(cbURL, "state=", "state=deadbeef", 1) + "&code=test-code-123")
+				badResp, err := client.Get(cbURL + "?state=deadbeef&code=test-code-123")
 				if err == nil {
 					badResp.Body.Close()
 				}
 
 				// 2. Valid state + code completes manifest conversion and redirects to install URL.
-				okResp, err := client.Get(cbURL + "&code=test-code-123")
+				okResp, err := client.Get(cbURL + "?state=" + state + "&code=test-code-123")
 				if err == nil {
 					okResp.Body.Close()
 				}

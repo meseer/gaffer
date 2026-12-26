@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"os"
@@ -108,6 +109,7 @@ func GenerateDependabotYML(dir string) (string, []string) {
 
 	// 2. Scan repository tree (depth <= 4) for language ecosystems.
 	var gomodDirs, npmDirs, gradleDirs, cargoDirs, pipDirs []string
+	npmWorkspaces := map[string]bool{}
 	gradleRoots := map[string]bool{}
 	cargoWorkspaces := map[string]bool{}
 
@@ -138,7 +140,17 @@ func GenerateDependabotYML(dir string) (string, []string) {
 		switch d.Name() {
 		case "go.mod":
 			gomodDirs = append(gomodDirs, webDir)
+		case "pnpm-workspace.yaml":
+			npmWorkspaces[webDir] = true
 		case "package.json":
+			if raw, rErr := os.ReadFile(path); rErr == nil {
+				var pkg map[string]any
+				if json.Unmarshal(raw, &pkg) == nil {
+					if _, hasWS := pkg["workspaces"]; hasWS {
+						npmWorkspaces[webDir] = true
+					}
+				}
+			}
 			npmDirs = append(npmDirs, webDir)
 		case "settings.gradle", "settings.gradle.kts":
 			gradleRoots[webDir] = true
@@ -178,7 +190,7 @@ func GenerateDependabotYML(dir string) (string, []string) {
 	}
 
 	addDirs("gomod", "go", gomodDirs, nil)
-	addDirs("npm", "npm", npmDirs, nil)
+	addDirs("npm", "npm", npmDirs, npmWorkspaces)
 	addDirs("gradle", "gradle", gradleDirs, gradleRoots)
 	addDirs("cargo", "cargo", cargoDirs, cargoWorkspaces)
 	addDirs("pip", "pip", pipDirs, nil)

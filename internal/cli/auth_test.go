@@ -165,7 +165,13 @@ func TestAuthClaudeAutoMirrorsToDependabotAndHonorsNoDependabot(t *testing.T) {
 func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 	// 1. Default flow: 1-click per-repo GitHub App Manifest (PEM kept in memory, never written to disk).
 	home := t.TempDir()
-	fxApp := &authStubExec{}
+	fxApp := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/fistful-api --json name":                  `[{"name":"DEPENDABOT_MERGE_TOKEN"}]`,
+			"gh secret list --app dependabot --repo meseer/fistful-api --json name": `[{"name":"DEPENDABOT_MERGE_TOKEN"}]`,
+			"gh api users/meseer --jq .type":                                        "User\n",
+		},
+	}
 	var outApp bytes.Buffer
 	var gotSpec ghapp.ManifestSpec
 	app := &App{
@@ -188,8 +194,13 @@ func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 	if err := app.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api"}); err != nil {
 		t.Fatalf("auth dependabot (App) failed: %v", err)
 	}
-	if gotSpec.Name != "meseer-merge-fistful-api" || gotSpec.Permissions["workflows"] != "write" || gotSpec.Permissions["contents"] != "write" {
+	if gotSpec.Name != "meseer-merge-fistful-api" || gotSpec.Organization != "" || gotSpec.Permissions["workflows"] != "write" || gotSpec.Permissions["contents"] != "write" {
 		t.Fatalf("unexpected merge App manifest spec: %+v", gotSpec)
+	}
+	// F1: warn when an existing DEPENDABOT_MERGE_TOKEN PAT shadows the newly configured merge App.
+	if !strings.Contains(outApp.String(), "gh secret delete DEPENDABOT_MERGE_TOKEN --repo meseer/fistful-api") ||
+		!strings.Contains(outApp.String(), "gh secret delete DEPENDABOT_MERGE_TOKEN --app dependabot --repo meseer/fistful-api") {
+		t.Fatalf("F1: expected PAT deletion warning in output:\n%s", outApp.String())
 	}
 	if fxApp.capturedIn["gh secret set DEPENDABOT_APP_ID --repo meseer/fistful-api"] != "Iv23liMERGE123" {
 		t.Fatalf("missing DEPENDABOT_APP_ID secret: %v", fxApp.capturedIn)
@@ -214,7 +225,13 @@ func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 
 	// 3. --stdin PAT fallback stores DEPENDABOT_MERGE_TOKEN in both Actions and Dependabot secrets.
 	pat := "github_pat_11ABCDEFG0123456789_abcdefghijklmnop"
-	fx := &authStubExec{}
+	fx := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/gaffer --json name":      `[]`,
+			"gh secret list --repo meseer/fistful-api --json name": `[]`,
+			"gh api users/meseer --jq .type":                       "User\n",
+		},
+	}
 	var out, errBuf bytes.Buffer
 	appPAT := &App{Version: "test", Exec: fx, In: strings.NewReader(pat + "\n"), Out: &out, Err: &errBuf}
 	if err := appPAT.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api", "--stdin"}); err != nil {
@@ -233,7 +250,13 @@ func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 func TestAuthAppCreatesOnceAndReusesAcrossRepos(t *testing.T) {
 	home := t.TempDir()
 	createdCalls := 0
-	fx := &authStubExec{}
+	fx := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/gaffer --json name":      `[]`,
+			"gh secret list --repo meseer/fistful-api --json name": `[]`,
+			"gh api users/meseer --jq .type":                       "User\n",
+		},
+	}
 	var out bytes.Buffer
 	app := &App{
 		Version: "test",
@@ -275,6 +298,37 @@ func TestAuthAppCreatesOnceAndReusesAcrossRepos(t *testing.T) {
 	}
 	if fx.capturedIn["gh secret set GAFFER_APP_ID --repo meseer/fistful-api"] != "Iv23liREVIEW" {
 		t.Fatalf("missing GAFFER_APP_ID on meseer/fistful-api")
+	}
+	// F5: reuse output reminds user to install the App if not installed on All repositories.
+	if !strings.Contains(out.String(), "installations/new") {
+		t.Fatalf("F5: expected install URL note on reuse:\n%s", out.String())
+	}
+
+	// F2: org-owned repos pass Organization to ManifestSpec.
+	fxOrg := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo acme/api --json name": `[]`,
+			"gh api users/acme --jq .type":               "Organization\n",
+		},
+	}
+	var gotOrg string
+	appOrg := &App{
+		Version: "test",
+		HomeDir: t.TempDir(),
+		Exec:    fxOrg,
+		In:      strings.NewReader(""),
+		Out:     &bytes.Buffer{},
+		Err:     &bytes.Buffer{},
+		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			gotOrg = spec.Organization
+			return ghapp.AppCredentials{ID: 202, ClientID: "Iv23liORG", Slug: "acme-gaffer", PEM: "PEM"}, nil
+		},
+	}
+	if err := appOrg.Run(context.Background(), []string{"auth", "app", "acme/api"}); err != nil {
+		t.Fatalf("org auth app failed: %v", err)
+	}
+	if gotOrg != "acme" {
+		t.Fatalf("F2: expected Organization=acme in ManifestSpec, got %q", gotOrg)
 	}
 }
 

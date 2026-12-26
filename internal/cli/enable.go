@@ -166,12 +166,18 @@ func (a *App) Enable(opts EnableOptions) error {
 				},
 			})
 			if !opts.DependabotMergeOnly {
-				depYAML, _ := GenerateDependabotYML(opts.Dir)
-				files = append(files, plannedFile{
-					rel:      filepath.Join(".github", "dependabot.yml"),
-					literal:  depYAML,
-					optional: true,
-				})
+				// F3: never create .github/dependabot.yml when .github/dependabot.yaml already exists.
+				yamlAlt := filepath.Join(opts.Dir, ".github", "dependabot.yaml")
+				if _, err := os.Stat(yamlAlt); err == nil {
+					fmt.Fprintf(a.Out, "%s  %s %s\n", term.ForWriter(a.Out).Yellow("skip"), filepath.Join(".github", "dependabot.yml"), term.ForWriter(a.Out).Dim("(already exists as .github/dependabot.yaml)"))
+				} else {
+					depYAML, _ := GenerateDependabotYML(opts.Dir)
+					files = append(files, plannedFile{
+						rel:      filepath.Join(".github", "dependabot.yml"),
+						literal:  depYAML,
+						optional: true,
+					})
+				}
 			}
 		default:
 			return fmt.Errorf("unknown module %q (available: review, steward, dependabot)", mod)

@@ -29,11 +29,12 @@ const (
 
 // ManifestSpec describes a GitHub App to create via the 1-click App Manifest flow.
 type ManifestSpec struct {
-	Name        string
-	HomepageURL string
-	Permissions map[string]string
-	GitHubHost  string // default: github.com
-	APIBaseURL  string // default: https://api.github.com
+	Name         string
+	HomepageURL  string
+	Organization string // if non-empty, creates the App under /organizations/<org>/settings/apps/new
+	Permissions  map[string]string
+	GitHubHost   string // default: github.com
+	APIBaseURL   string // default: https://api.github.com
 }
 
 // AppCredentials holds the credentials returned by GitHub's manifest conversion API.
@@ -179,7 +180,12 @@ func CreateViaManifest(ctx context.Context, spec ManifestSpec, opts CreateOption
 
 	addr := ln.Addr().(*net.TCPAddr)
 	baseURL := fmt.Sprintf("http://127.0.0.1:%d", addr.Port)
-	callbackURL := fmt.Sprintf("%s/callback?state=%s", baseURL, state)
+	callbackURL := baseURL + "/callback"
+
+	actionURL := fmt.Sprintf("https://%s/settings/apps/new?state=%s", host, state)
+	if org := strings.TrimSpace(spec.Organization); org != "" {
+		actionURL = fmt.Sprintf("https://%s/organizations/%s/settings/apps/new?state=%s", host, url.PathEscape(org), state)
+	}
 
 	manifestPayload := map[string]any{
 		"name":         appName,
@@ -228,7 +234,7 @@ func CreateViaManifest(ctx context.Context, spec ManifestSpec, opts CreateOption
 			ManifestJSON string
 		}{
 			Name:         appName,
-			ActionURL:    fmt.Sprintf("https://%s/settings/apps/new", host),
+			ActionURL:    actionURL,
 			ManifestJSON: string(manifestBytes),
 		})
 	})

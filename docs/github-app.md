@@ -8,7 +8,7 @@ If you want reviews and steward reports to appear under Gaffer's own GitHub iden
 gaffer auth app <owner/repo>
 ```
 
-That launches GitHub's App Manifest flow with all 5 least-privilege permissions pre-filled, saves the credentials in your macOS Keychain (`~/.config/gaffer/apps/` on Linux), opens the install page once, and pushes `GAFFER_APP_ID`, `GAFFER_APP_PRIVATE_KEY`, and `GAFFER_BOT_LOGIN` automatically—and every future `gaffer onboard` or `gaffer auth app <other-repo>` reuses it with zero browser clicks.
+That launches GitHub's App Manifest flow with all 5 least-privilege permissions pre-filled, saves the credentials in your macOS Keychain (`~/.config/gaffer/apps/` on Linux), opens the install page once, and pushes `GAFFER_APP_ID`, `GAFFER_APP_PRIVATE_KEY`, and `GAFFER_BOT_LOGIN` automatically. When you install the App on **All repositories**, every future `gaffer onboard` or `gaffer auth app <other-repo>` reuses it with zero browser clicks (if you chose **Only select repositories**, add the new repo on the App's install page).
 
 ## Manual setup (equivalent to `gaffer auth app`)
 
