@@ -9,6 +9,7 @@ import (
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/macos"
+	"github.com/meseer/gaffer/internal/term"
 )
 
 func (a *App) runOnboard(ctx context.Context, args []string) error {
@@ -64,7 +65,8 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		return ans == "y" || ans == "yes"
 	}
 
-	fmt.Fprintf(a.Out, "=== Onboarding %s to gaffer ===\n\n", repo)
+	st := term.ForWriter(a.Out)
+	fmt.Fprintf(a.Out, "%s\n\n", st.Bold("=== Onboarding "+repo+" to gaffer ==="))
 
 	if !*skipWorkflows {
 		if confirm("1. Scaffold thin review workflows & AGENTS.md in "+*dir+"?", true) {
@@ -102,11 +104,11 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	// Check optional CLAUDE_CODE_OAUTH_TOKEN secret.
 	if secrets, err := client.SecretNames(ctx, repo); err == nil {
 		if !secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
-			fmt.Fprintf(a.Out, "3. CLAUDE_CODE_OAUTH_TOKEN is not set on %s.\n", repo)
-			fmt.Fprintf(a.Out, "   Without it, Antigravity-authored PRs cannot be reviewed by Claude Actions.\n")
-			fmt.Fprintf(a.Out, "   Set it anytime with: gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo %s\n\n", repo)
+			fmt.Fprintf(a.Out, "%s 3. CLAUDE_CODE_OAUTH_TOKEN is not set on %s.\n", st.Yellow("!"), repo)
+			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Without it, Antigravity-authored PRs cannot be reviewed by Claude Actions."))
+			fmt.Fprintf(a.Out, "   %s\n\n", st.Dim("Set it anytime with: gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo "+repo))
 		} else {
-			fmt.Fprintf(a.Out, "3. CLAUDE_CODE_OAUTH_TOKEN is already configured on %s.\n\n", repo)
+			fmt.Fprintf(a.Out, "%s 3. CLAUDE_CODE_OAUTH_TOKEN is already configured on %s.\n\n", st.Green("✓"), repo)
 		}
 	}
 
@@ -114,6 +116,6 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	fmt.Fprintln(a.Out, "=== Running doctor check ===")
+	fmt.Fprintf(a.Out, "%s\n", st.Bold("=== Running doctor check ==="))
 	return a.runDoctor(ctx, []string{"--dir", *dir, "--ci-user", *ciUser, repo})
 }

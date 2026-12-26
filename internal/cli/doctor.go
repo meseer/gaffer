@@ -12,6 +12,7 @@ import (
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/macos"
+	"github.com/meseer/gaffer/internal/term"
 )
 
 func (a *App) runDoctor(ctx context.Context, args []string) error {
@@ -28,18 +29,19 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 
 	client := gh.Client{Exec: a.Exec}
 	mgr := a.newManager()
+	st := term.ForWriter(a.Out)
 	ok := true
 
 	check := func(name string, err error, detail string) {
 		if err != nil {
 			ok = false
-			fmt.Fprintf(a.Out, "✗ %-24s %v\n", name, err)
+			fmt.Fprintf(a.Out, "%s %-24s %s\n", st.Red("✗"), name, st.Red(err.Error()))
 		} else {
-			fmt.Fprintf(a.Out, "✓ %-24s %s\n", name, detail)
+			fmt.Fprintf(a.Out, "%s %-24s %s\n", st.Green("✓"), name, detail)
 		}
 	}
 	warn := func(name, detail string) {
-		fmt.Fprintf(a.Out, "! %-24s %s\n", name, detail)
+		fmt.Fprintf(a.Out, "%s %-24s %s\n", st.Yellow("!"), name, st.Dim(detail))
 	}
 
 	// 1. gh CLI & auth
@@ -110,7 +112,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 	// 6. Optional repository checks (explicit arg or git repo in --dir)
 	repo, repoErr := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if repoErr == nil && repo != "" {
-		fmt.Fprintf(a.Out, "\nRepository: %s\n", repo)
+		fmt.Fprintf(a.Out, "\n%s\n", st.Bold("Repository: "+repo))
 		if info, err := client.Repo(ctx, repo); err != nil {
 			check("repo access", err, "")
 		} else {
