@@ -225,6 +225,24 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 					warn(dependabotMergeSecretName, "missing in Actions or Dependabot secrets (run `gaffer auth dependabot "+repo+"`)")
 				}
 			}
+
+			if localRepo, rErr := client.DetectRepoFromGit(ctx, *dir); rErr == nil && strings.EqualFold(localRepo, repo) {
+				if wantLabels := readLocalDependabotLabels(*dir); len(wantLabels) > 0 {
+					if repoLabels, lErr := client.Labels(ctx, repo); lErr == nil {
+						var missingLabels []string
+						for _, lbl := range wantLabels {
+							if !repoLabels[strings.ToLower(lbl)] {
+								missingLabels = append(missingLabels, lbl)
+							}
+						}
+						if len(missingLabels) > 0 {
+							warn("dependabot labels", "missing on GitHub: "+strings.Join(missingLabels, ", ")+" (run `gaffer enable dependabot` to create)")
+						} else {
+							check("dependabot labels", nil, strings.Join(wantLabels, ", "))
+						}
+					}
+				}
+			}
 		}
 	}
 

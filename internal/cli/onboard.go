@@ -21,7 +21,8 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	ref := fs.String("ref", "v0", "gaffer workflow ref to pin (e.g. v0 or v0.1.0-rc1)")
 	ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS runner user")
 	skipRunner := fs.Bool("skip-runner", false, "Skip macOS LaunchDaemon runner registration")
-	skipWorkflows := fs.Bool("skip-workflows", false, "Skip writing .github/workflows/* locally")
+	skipWorkflows := fs.Bool("skip-workflows", false, "Skip scaffolding .github/workflows/*")
+	localOnly := fs.Bool("local", false, "Write scaffolded workflows into --dir without opening a GitHub PR")
 	noPruneSchedule := fs.Bool("no-prune-schedule", false, "Do not auto-install the daily 04:30 disk prune LaunchDaemon")
 	noPlugins := fs.Bool("no-plugins", false, "Do not auto-install Claude Code / Antigravity status plugins")
 	withConfig := fs.Bool("with-config", false, "Also create starter .github/gaffer.yml")
@@ -72,16 +73,30 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	fmt.Fprintf(a.Out, "%s\n\n", st.Bold("=== Onboarding "+repo+" to gaffer ==="))
 
 	if !*skipWorkflows {
-		if confirm("1. Scaffold thin review workflows & AGENTS.md in "+*dir+"?", true) {
-			if err := a.Enable(EnableOptions{
-				Dir:          *dir,
-				Ref:          *ref,
-				Modules:      []string{"review"},
-				WithRetry:    true,
-				WithConfig:   *withConfig,
-				WithAgentsMD: true,
-				DryRun:       *dryRun,
-			}); err != nil {
+		enableOpts := EnableOptions{
+			Dir:          *dir,
+			Ref:          *ref,
+			Modules:      []string{"review"},
+			WithRetry:    true,
+			WithConfig:   *withConfig,
+			WithAgentsMD: true,
+			DryRun:       *dryRun,
+		}
+		repoRoot, prRepo, canPR := a.detectPRTarget(ctx, client, *dir)
+		if !*localOnly && canPR && strings.EqualFold(prRepo, repo) {
+			if confirm("1. Open a PR scaffolding thin review workflows & AGENTS.md on "+repo+"?", true) {
+				if *dryRun {
+					if err := a.Enable(enableOpts); err != nil {
+						return err
+					}
+					fmt.Fprintf(a.Out, "%s Would open a GitHub PR on %s from a clean temporary worktree\n", st.Dim("[dry-run]"), repo)
+				} else if err := a.enableViaPR(ctx, client, repoRoot, repo, enableOpts, false); err != nil {
+					return err
+				}
+				fmt.Fprintln(a.Out)
+			}
+		} else if confirm("1. Scaffold thin review workflows & AGENTS.md in "+*dir+"?", true) {
+			if err := a.Enable(enableOpts); err != nil {
 				return err
 			}
 			fmt.Fprintln(a.Out)

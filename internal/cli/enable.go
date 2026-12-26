@@ -4,10 +4,13 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/meseer/gaffer/internal/executil"
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/templates"
 	"github.com/meseer/gaffer/internal/term"
@@ -35,6 +38,7 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 	withConfig := fs.Bool("with-config", false, "Create starter .github/gaffer.yml")
 	withAgents := fs.Bool("with-agents-md", true, "Create AGENTS.md and CLAUDE.md if missing")
 	mergeOnly := fs.Bool("merge-only", false, "For dependabot: only create dependabot-merge.yml without generating .github/dependabot.yml")
+	localOnly := fs.Bool("local", false, "Write files into --dir without opening a GitHub PR")
 	force := fs.Bool("force", false, "Overwrite existing files")
 	dryRun := fs.Bool("dry-run", false, "Print planned writes without modifying files")
 	fs.Usage = func() {
@@ -50,14 +54,16 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 		rawMods = []string{"review"}
 	}
 	var modules []string
+	seenMods := map[string]bool{}
 	for _, arg := range rawMods {
 		for _, part := range strings.Split(arg, ",") {
-			if m := strings.TrimSpace(strings.ToLower(part)); m != "" {
+			if m := strings.TrimSpace(strings.ToLower(part)); m != "" && !seenMods[m] {
+				seenMods[m] = true
 				modules = append(modules, m)
 			}
 		}
 	}
-	if err := a.Enable(EnableOptions{
+	opts := EnableOptions{
 		Dir:                 *dir,
 		Ref:                 *ref,
 		Modules:             modules,
@@ -67,39 +73,245 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 		DependabotMergeOnly: *mergeOnly,
 		Force:               *force,
 		DryRun:              *dryRun,
-	}); err != nil {
+	}
+
+	hasDependabot := false
+	for _, m := range modules {
+		if m == "dependabot" {
+			hasDependabot = true
+			break
+		}
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	repoRoot, repo, canPR := a.detectPRTarget(ctx, client, *dir)
+
+	if !*localOnly && canPR {
+		if *dryRun {
+			if _, err := a.enableFiles(opts); err != nil {
+				return err
+			}
+			st := term.ForWriter(a.Out)
+			fmt.Fprintf(a.Out, "%s Would open a GitHub PR on %s from a clean temporary worktree (leaving %s untouched)\n",
+				st.Dim("[dry-run]"), repo, *dir)
+			if hasDependabot {
+				a.ensureDependabotLabels(ctx, client, *dir, repo, !*mergeOnly, true)
+			}
+			return nil
+		}
+		if err := a.enableViaPR(ctx, client, repoRoot, repo, opts, hasDependabot); err != nil {
+			return err
+		}
+		if hasDependabot {
+			a.checkDependabotSecretsAfterEnable(ctx, *dir, repo, true)
+		}
+		return nil
+	}
+
+	written, err := a.enableFiles(opts)
+	if err != nil {
 		return err
 	}
-	if !*dryRun {
-		for _, m := range modules {
-			if m == "dependabot" {
-				a.checkDependabotSecretsAfterEnable(ctx, *dir)
-				break
-			}
+	if hasDependabot {
+		targetRepo := repo
+		if targetRepo == "" {
+			targetRepo, _ = client.DetectRepoFromGit(ctx, *dir)
 		}
+		if targetRepo != "" {
+			a.ensureDependabotLabels(ctx, client, *dir, targetRepo, !*mergeOnly, *dryRun)
+		}
+		if !*dryRun {
+			a.checkDependabotSecretsAfterEnable(ctx, *dir, targetRepo, false)
+		}
+	}
+	if !*dryRun && len(written) > 0 && repo != "" {
+		st := term.ForWriter(a.Out)
+		fmt.Fprintf(a.Out, "%s Wrote %d file(s) locally (--local). Commit and open a PR when ready (or re-run without --local to open a PR automatically).\n",
+			st.Cyan("->"), len(written))
 	}
 	return nil
 }
 
-// checkDependabotSecretsAfterEnable runs best-effort checks after `gaffer enable dependabot`
-// to remind the user about DEPENDABOT_MERGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN Dependabot parity.
-func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir string) {
+// detectPRTarget returns (repoRoot, owner/repo, true) only when dir is inside a real local git
+// checkout with a GitHub origin remote and `gh` is authenticated.
+func (a *App) detectPRTarget(ctx context.Context, client gh.Client, dir string) (string, string, bool) {
+	if dir == "" {
+		dir = "."
+	}
+	top, err := a.Exec.Output(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", "", false
+	}
+	repoRoot := strings.TrimSpace(top)
+	if repoRoot == "" {
+		return "", "", false
+	}
+	if _, err := os.Stat(filepath.Join(repoRoot, ".git")); err != nil {
+		return "", "", false
+	}
+	repo, err := client.DetectRepoFromGit(ctx, repoRoot)
+	if err != nil || repo == "" {
+		return repoRoot, "", false
+	}
+	if err := client.AuthOK(ctx); err != nil {
+		return repoRoot, repo, false
+	}
+	return repoRoot, repo, true
+}
+
+func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo string, opts EnableOptions, hasDependabot bool) error {
 	st := term.ForWriter(a.Out)
-	hasLocalCfg := false
-	for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
-		if _, err := os.Stat(filepath.Join(dir, ".github", name)); err == nil {
-			hasLocalCfg = true
-			break
+	defaultBranch := "main"
+	if info, err := client.Repo(ctx, repo); err == nil && info.DefaultBranch != "" {
+		defaultBranch = info.DefaultBranch
+	}
+
+	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
+		"git", "-C", repoRoot, "fetch", "--quiet", "origin", defaultBranch); err != nil {
+		return fmt.Errorf("fetch origin/%s: %w (pass --local to write files without opening a PR)", defaultBranch, err)
+	}
+
+	tmpWT, err := os.MkdirTemp("", "gaffer-enable-*")
+	if err != nil {
+		return fmt.Errorf("create temp worktree dir: %w", err)
+	}
+	defer os.RemoveAll(tmpWT)
+
+	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
+		"git", "-C", repoRoot, "worktree", "add", "--quiet", "--detach", tmpWT, "origin/"+defaultBranch); err != nil {
+		return fmt.Errorf("create temporary worktree from origin/%s: %w (pass --local to write files locally)", defaultBranch, err)
+	}
+	defer func() {
+		_ = a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard},
+			"git", "-C", repoRoot, "worktree", "remove", "--force", tmpWT)
+	}()
+
+	wtOpts := opts
+	wtOpts.Dir = tmpWT
+	written, err := a.enableFiles(wtOpts)
+	if err != nil {
+		return err
+	}
+
+	if hasDependabot {
+		a.ensureDependabotLabels(ctx, client, tmpWT, repo, !opts.DependabotMergeOnly, false)
+	}
+
+	porcelain, err := a.Exec.Output(ctx, "git", "-C", tmpWT, "status", "--porcelain")
+	if err != nil {
+		return fmt.Errorf("check temporary worktree status: %w", err)
+	}
+	if strings.TrimSpace(porcelain) == "" {
+		fmt.Fprintf(a.Out, "%s %s is already up to date on %s (no PR needed)\n", st.Green("✓"), repo, defaultBranch)
+		return nil
+	}
+
+	modSlug := strings.Join(opts.Modules, "-")
+	branch := "gaffer/enable-" + modSlug
+	if existing, _ := a.Exec.Output(ctx, "git", "-C", repoRoot, "ls-remote", "--heads", "origin", branch); strings.TrimSpace(existing) != "" {
+		branch = fmt.Sprintf("%s-%d", branch, time.Now().Unix())
+	}
+
+	title := fmt.Sprintf("Enable gaffer %s", strings.Join(opts.Modules, ", "))
+	var bodyLines []string
+	bodyLines = append(bodyLines, fmt.Sprintf("Generated automatically by `gaffer enable %s`.", strings.Join(opts.Modules, ",")))
+	if len(written) > 0 {
+		bodyLines = append(bodyLines, "", "### Files")
+		for _, rel := range written {
+			bodyLines = append(bodyLines, "- `"+filepath.ToSlash(rel)+"`")
 		}
 	}
-	if !hasLocalCfg {
-		fmt.Fprintf(a.Out, "%s No .github/dependabot.yml found yet; add one so Dependabot opens grouped PRs (see docs/dependabot.md).\n", st.Yellow("!"))
+	body := strings.Join(bodyLines, "\n") + "\n"
+
+	addArgs := append([]string{"-C", tmpWT, "add", "--"}, written...)
+	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
+		"git", addArgs...); err != nil {
+		return fmt.Errorf("stage generated files: %w", err)
+	}
+	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
+		"git", "-C", tmpWT, "commit", "-q", "-m", title); err != nil {
+		return fmt.Errorf("commit generated files: %w", err)
+	}
+	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
+		"git", "-C", tmpWT, "push", "-q", "-u", "origin", "HEAD:refs/heads/"+branch); err != nil {
+		return fmt.Errorf("push branch %s: %w", branch, err)
+	}
+
+	prURL, err := a.Exec.Output(ctx, "gh", "pr", "create",
+		"--repo", repo,
+		"--head", branch,
+		"--base", defaultBranch,
+		"--title", title,
+		"--body", body,
+	)
+	if err != nil {
+		return fmt.Errorf("open pull request for %s: %w", branch, err)
+	}
+	fmt.Fprintf(a.Out, "%s Opened PR: %s (working tree left clean)\n", st.Green("✓"), strings.TrimSpace(prURL))
+	return nil
+}
+
+// ensureDependabotLabels ensures every label referenced by .github/dependabot.yml exists on GitHub
+// so Dependabot does not emit "labels don't exist" warnings on PRs.
+func (a *App) ensureDependabotLabels(ctx context.Context, client gh.Client, dir, repo string, willGenerateConfig, dryRun bool) {
+	labels := readLocalDependabotLabels(dir)
+	if len(labels) == 0 && willGenerateConfig {
+		labels = []string{"dependencies"}
+	}
+	if len(labels) == 0 {
+		return
+	}
+	existing, err := client.Labels(ctx, repo)
+	if err != nil {
+		return
+	}
+	st := term.ForWriter(a.Out)
+	for _, name := range labels {
+		if existing[strings.ToLower(name)] {
+			continue
+		}
+		color := "ededed"
+		desc := "Used by Dependabot"
+		if strings.EqualFold(name, "dependencies") {
+			color = "0366d6"
+			desc = "Pull requests that update a dependency file"
+		}
+		if dryRun {
+			fmt.Fprintf(a.Out, "%s Would create missing GitHub label %q on %s\n", st.Dim("[dry-run]"), name, repo)
+			continue
+		}
+		if err := client.CreateLabel(ctx, repo, name, color, desc); err != nil {
+			fmt.Fprintf(a.Out, "%s Could not create label %q on %s: %v\n", st.Yellow("!"), name, repo, err)
+			continue
+		}
+		fmt.Fprintf(a.Out, "%s Created missing GitHub label %s on %s\n", st.Green("✓"), st.Bold(name), repo)
+	}
+}
+
+// checkDependabotSecretsAfterEnable runs best-effort checks after `gaffer enable dependabot`
+// to remind the user about DEPENDABOT_MERGE_TOKEN / DEPENDABOT_APP_* and CLAUDE_CODE_OAUTH_TOKEN parity.
+func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo string, openedPR bool) {
+	st := term.ForWriter(a.Out)
+	if !openedPR {
+		hasLocalCfg := false
+		for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
+			if _, err := os.Stat(filepath.Join(dir, ".github", name)); err == nil {
+				hasLocalCfg = true
+				break
+			}
+		}
+		if !hasLocalCfg {
+			fmt.Fprintf(a.Out, "%s No .github/dependabot.yml found yet; add one so Dependabot opens grouped PRs (see docs/dependabot.md).\n", st.Yellow("!"))
+		}
 	}
 
 	client := gh.Client{Exec: a.Exec}
-	repo, err := client.DetectRepoFromGit(ctx, dir)
-	if err != nil || repo == "" {
-		return
+	if repo == "" {
+		var err error
+		repo, err = client.DetectRepoFromGit(ctx, dir)
+		if err != nil || repo == "" {
+			return
+		}
 	}
 	actionsSecrets, errA := client.SecretNames(ctx, repo)
 	depSecrets, errD := client.DependabotSecretNames(ctx, repo)
@@ -117,6 +329,11 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir string)
 }
 
 func (a *App) Enable(opts EnableOptions) error {
+	_, err := a.enableFiles(opts)
+	return err
+}
+
+func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 	if opts.Ref == "" {
 		opts.Ref = "v0"
 	}
@@ -180,7 +397,7 @@ func (a *App) Enable(opts EnableOptions) error {
 				}
 			}
 		default:
-			return fmt.Errorf("unknown module %q (available: review, steward, dependabot)", mod)
+			return nil, fmt.Errorf("unknown module %q (available: review, steward, dependabot)", mod)
 		}
 	}
 
@@ -207,6 +424,7 @@ func (a *App) Enable(opts EnableOptions) error {
 	}
 
 	st := term.ForWriter(a.Out)
+	var written []string
 	for _, f := range files {
 		dest := filepath.Join(opts.Dir, f.rel)
 		content := f.literal
@@ -214,7 +432,7 @@ func (a *App) Enable(opts EnableOptions) error {
 			var err error
 			content, err = templates.Render(f.tmpl, f.data)
 			if err != nil {
-				return err
+				return written, err
 			}
 		}
 		_, statErr := os.Stat(dest)
@@ -244,15 +462,17 @@ func (a *App) Enable(opts EnableOptions) error {
 		}
 		if opts.DryRun {
 			fmt.Fprintf(a.Out, "%s %s %s\n", st.Dim("[dry-run]"), st.Green("write"), f.rel)
+			written = append(written, f.rel)
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-			return err
+			return written, err
 		}
 		if err := os.WriteFile(dest, []byte(content), 0o644); err != nil {
-			return err
+			return written, err
 		}
 		fmt.Fprintf(a.Out, "%s %s\n", st.Green("write"), f.rel)
+		written = append(written, f.rel)
 	}
-	return nil
+	return written, nil
 }

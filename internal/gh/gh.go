@@ -297,3 +297,37 @@ func (c Client) OwnerType(ctx context.Context, owner string) (string, error) {
 	}
 	return strings.TrimSpace(out), nil
 }
+
+// Labels returns the set of existing label names (lowercased) on repo.
+func (c Client) Labels(ctx context.Context, repo string) (map[string]bool, error) {
+	if _, _, err := ValidateRepo(repo); err != nil {
+		return nil, err
+	}
+	out, err := c.Exec.Output(ctx, "gh", "api", "repos/"+repo+"/labels", "--paginate", "--jq", ".[].name")
+	if err != nil {
+		return nil, err
+	}
+	res := map[string]bool{}
+	for _, line := range strings.Split(out, "\n") {
+		if name := strings.TrimSpace(line); name != "" {
+			res[strings.ToLower(name)] = true
+		}
+	}
+	return res, nil
+}
+
+// CreateLabel creates a repository label on GitHub.
+func (c Client) CreateLabel(ctx context.Context, repo, name, color, description string) error {
+	if _, _, err := ValidateRepo(repo); err != nil {
+		return err
+	}
+	args := []string{
+		"api", "--method", "POST", "repos/" + repo + "/labels",
+		"-f", "name=" + name,
+		"-f", "color=" + color,
+	}
+	if description != "" {
+		args = append(args, "-f", "description="+description)
+	}
+	return c.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard}, "gh", args...)
+}
