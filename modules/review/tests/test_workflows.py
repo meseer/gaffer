@@ -79,17 +79,22 @@ class WorkflowContracts(unittest.TestCase):
         self.assertLess(text.index('echo "head=$pr_head"'), text.index("modules/review/config.py"))
 
     def test_local_claude_runner_is_locked_down_and_verdict_defaults_model_none(self):
-        """Local Claude CLI on self-hosted runners requires same_repo + self-hosted + strict read-only flags."""
-        action = read("actions/review-claude/action.yml")
-        for flag in (
-            "--permission-mode dontAsk",
-            "--setting-sources user",
-            "--strict-mcp-config",
-            "--disable-slash-commands",
-            "--no-session-persistence",
-            'RUNNER_ENVIRONMENT:-',
-        ):
-            self.assertIn(flag, action)
+        """F1: Both review-claude and steward-claude enforce checkout confinement via claude_gate.py + tool globs."""
+        for rel in ("actions/review-claude/action.yml", "actions/steward-claude/action.yml"):
+            action = read(rel)
+            for flag in (
+                "claude_gate.py",
+                "Read(./**),Grep(./**),Glob(./**)",
+                "Bash(git * --output*)",
+                "--settings",
+                "--permission-mode dontAsk",
+                "--setting-sources user",
+                "--strict-mcp-config",
+                "--disable-slash-commands",
+                "--no-session-persistence",
+                'RUNNER_ENVIRONMENT:-',
+            ):
+                self.assertIn(flag, action, f"{rel} missing {flag}")
         wf = read(".github/workflows/review.yml")
         self.assertIn("same_repo: ${{ needs.context.outputs.same_repo }}", wf)
         self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)

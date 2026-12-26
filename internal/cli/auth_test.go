@@ -49,13 +49,22 @@ func (s *authStubExec) Run(_ context.Context, opts executil.RunOptions, name str
 }
 
 func TestExtractClaudeOAuthTokenHandlesANSIAndPTYWrap(t *testing.T) {
-	tok := "sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcdef"
-	// Simulate 80-col PTY wrap + ANSI colors around the token.
+	// Realistic 108-char token wrapping across an 80-col PTY boundary.
+	tok := "sk-ant-oat01-" + strings.Repeat("AbCdEf0123456789_-", 5) + "xyz99"
+	// S2: Line 1 fills 80 cols -> line 2 joins; line 2 is short -> line 3 ("Done") must NOT join!
 	wrapped := "\x1b[32mYour OAuth token:\x1b[0m\r\n" +
-		"\x1b[1m" + tok[:35] + "\r\n" + tok[35:] + "\x1b[0m\r\n\r\nStore it securely.\r\n"
+		"\x1b[1m" + tok[:80] + "\r\n" + tok[80:] + "\x1b[0m\r\nDone\r\n"
 	if got := extractClaudeOAuthToken(wrapped); got != tok {
 		t.Fatalf("extractClaudeOAuthToken(wrapped) = %q, want %q", got, tok)
 	}
+
+	// S2: Short token line (<72 cols) directly followed by a one-word line ("Done") must NOT append "Done".
+	shortTok := "sk-ant-oat01-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-abcdef"
+	withTrailingWord := "Opening browser...\n" + shortTok + "\nDone\n"
+	if got := extractClaudeOAuthToken(withTrailingWord); got != shortTok {
+		t.Fatalf("S2: trailing word appended to token: got %q, want %q", got, shortTok)
+	}
+
 	if got := extractClaudeOAuthToken("no token here"); got != "" {
 		t.Fatalf("expected empty token for unrelated text, got %q", got)
 	}
@@ -103,5 +112,12 @@ func TestAuthClaudeInteractiveCapturesTokenFromClaudeSetupToken(t *testing.T) {
 	wantCmd := "gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo meseer/gaffer"
 	if got := fx.capturedIn[wantCmd]; got != tok {
 		t.Fatalf("expected captured token piped to gh secret set, got %q", got)
+	}
+	// S1: Token must be masked before hitting terminal stdout/scrollback.
+	if strings.Contains(out.String(), tok) {
+		t.Fatalf("S1: raw token leaked to stdout:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "sk-ant-oat01-***REDACTED***") {
+		t.Fatalf("S1: expected redacted placeholder in stdout:\n%s", out.String())
 	}
 }

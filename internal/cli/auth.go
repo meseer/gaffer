@@ -93,7 +93,8 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 		fmt.Fprintf(a.Out, "   %s\n\n", st.Dim("Approve in the browser; gaffer will pipe the token straight to gh secret set "+claudeOAuthSecretName+" --repo "+repo))
 
 		var captured bytes.Buffer
-		tee := io.MultiWriter(a.Out, &captured)
+		maskedOut := newTokenMaskWriter(a.Out)
+		tee := io.MultiWriter(maskedOut, &captured)
 		runOpts := executil.RunOptions{
 			Stdin:  a.In,
 			Stdout: tee,
@@ -109,6 +110,7 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 		} else {
 			runErr = a.Exec.Run(ctx, runOpts, "claude", "setup-token")
 		}
+		maskedOut.Flush()
 		if runErr != nil {
 			return fmt.Errorf("claude setup-token failed: %w", runErr)
 		}
@@ -134,6 +136,10 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 	return nil
 }
 
+// minPTYWrapWidth is the minimum visible width of a line containing a Claude OAuth token
+// before the next line is treated as a terminal-width continuation rather than separate output.
+const minPTYWrapWidth = 72
+
 // extractClaudeOAuthToken finds a `sk-ant-oat01-...` token in plain or PTY-wrapped ANSI output.
 func extractClaudeOAuthToken(raw string) string {
 	clean := ansiOSCRe.ReplaceAllString(raw, "")
@@ -143,23 +149,106 @@ func extractClaudeOAuthToken(raw string) string {
 
 	lines := strings.Split(clean, "\n")
 	for i := 0; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
+		rawLine := lines[i]
+		trimmed := strings.TrimSpace(rawLine)
 		idx := strings.Index(trimmed, "sk-ant-oat01-")
 		if idx < 0 {
 			continue
 		}
 		candidate := trimmed[idx:]
-		// Rejoin lines wrapped across terminal column width (80 cols) without spaces.
-		for j := i + 1; j < len(lines); j++ {
-			next := strings.TrimSpace(lines[j])
+		// S2: Only join a continuation line when the preceding line actually filled
+		// the terminal column width (real PTY wrap), so a short word like "Done" on
+		// the following line is never appended to the token.
+		prevLen := len(strings.TrimRight(rawLine, " \t"))
+		for j := i + 1; j < len(lines) && prevLen >= minPTYWrapWidth; j++ {
+			nextRaw := lines[j]
+			next := strings.TrimSpace(nextRaw)
 			if next == "" || !tokenContRe.MatchString(next) {
 				break
 			}
 			candidate += next
+			prevLen = len(strings.TrimRight(nextRaw, " \t"))
 		}
 		if m := claudeOAuthTokRe.FindString(candidate); m != "" {
 			return m
 		}
 	}
 	return claudeOAuthTokRe.FindString(clean)
+}
+
+// tokenMaskWriter buffers only lines that may contain a Claude OAuth token so interactive
+// prompts flush immediately while `sk-ant-oat01-...` values (including PTY-wrapped continuations)
+// are redacted before reaching terminal scrollback (S1).
+type tokenMaskWriter struct {
+	dst          io.Writer
+	buf          bytes.Buffer
+	redactNextLn bool
+}
+
+func newTokenMaskWriter(dst io.Writer) *tokenMaskWriter {
+	return &tokenMaskWriter{dst: dst}
+}
+
+func (w *tokenMaskWriter) Write(p []byte) (int, error) {
+	if _, err := w.buf.Write(p); err != nil {
+		return 0, err
+	}
+	for {
+		data := w.buf.Bytes()
+		nl := bytes.IndexByte(data, '\n')
+		if nl < 0 {
+			// Flush partial non-token lines immediately so interactive prompts stay responsive.
+			s := string(data)
+			if !w.redactNextLn && !strings.Contains(s, "sk-ant-") && !mayBeTokenPrefix(s) {
+				_, _ = w.dst.Write(data)
+				w.buf.Reset()
+			}
+			break
+		}
+		line := string(data[:nl+1])
+		w.buf.Next(nl + 1)
+		w.emitLine(line)
+	}
+	return len(p), nil
+}
+
+func (w *tokenMaskWriter) Flush() {
+	if w.buf.Len() > 0 {
+		w.emitLine(w.buf.String())
+		w.buf.Reset()
+	}
+}
+
+func (w *tokenMaskWriter) emitLine(line string) {
+	plain := ansiCSIRe.ReplaceAllString(ansiOSCRe.ReplaceAllString(line, ""), "")
+	trimmed := strings.TrimSpace(strings.TrimRight(plain, "\r\n"))
+	if w.redactNextLn {
+		if trimmed != "" && tokenContRe.MatchString(trimmed) {
+			w.redactNextLn = len(strings.TrimRight(plain, "\r\n \t")) >= minPTYWrapWidth
+			return
+		}
+		w.redactNextLn = false
+	}
+	if strings.Contains(line, "sk-ant-oat01-") {
+		redacted := claudeOAuthTokRe.ReplaceAllString(line, "sk-ant-oat01-***REDACTED***")
+		if redacted == line {
+			// Short fragment before PTY wrap.
+			idx := strings.Index(line, "sk-ant-oat01-")
+			redacted = line[:idx] + "sk-ant-oat01-***REDACTED***\n"
+		}
+		w.redactNextLn = len(strings.TrimRight(plain, "\r\n \t")) >= minPTYWrapWidth
+		_, _ = io.WriteString(w.dst, redacted)
+		return
+	}
+	_, _ = io.WriteString(w.dst, line)
+}
+
+func mayBeTokenPrefix(s string) bool {
+	const prefix = "sk-ant-oat01-"
+	for i := 1; i < len(prefix) && i <= len(s); i++ {
+		if strings.HasSuffix(s, prefix[:i]) {
+			return true
+		}
+	}
+	return false
 }

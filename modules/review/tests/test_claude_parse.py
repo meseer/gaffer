@@ -68,6 +68,20 @@ class ClaudeParseTests(unittest.TestCase):
         self.assertTrue(out["limited_until"].isdigit())
         self.assertGreater(int(out["limited_until"]), 0)
 
+    def test_non_error_result_mentioning_rate_limit_is_not_quota_limit(self):
+        """F2: non-error prose mentioning 'rate limit' (e.g. out of turns) must not be classified as quota limit."""
+        payload = {
+            "type": "result",
+            "subtype": "error_max_turns",
+            "is_error": False,
+            "num_turns": 50,
+            "result": "The PR adds a rate limit of 300 saves a day. I ran out of turns before finishing.",
+        }
+        out = claude_parse.parse_claude_output(json.dumps(payload), mode="review")
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["reason"], "failed")
+        self.assertEqual(out["limited_until"], "")
+
     def test_detects_not_logged_in_from_stderr_or_result(self):
         out = claude_parse.parse_claude_output("", mode="review", stderr_text="Not logged in · Please run /login")
         self.assertFalse(out["ok"])

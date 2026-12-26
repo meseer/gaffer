@@ -51,6 +51,24 @@ runs:
           echo "reason=no token" >> "$GITHUB_OUTPUT"
         fi
 
+    - name: Prepare checkout-confinement gate
+      id: gate
+      if: steps.mode.outputs.mode != 'skip'
+      shell: bash
+      run: |
+        set -euo pipefail
+        gate_dir="$RUNNER_TEMP/gaffer-claude-gate"
+        settings_file="$RUNNER_TEMP/gaffer-claude-settings.json"
+        mkdir -p "$gate_dir"
+        cp "$GITHUB_ACTION_PATH/../../modules/review/agy_gate.py" "$gate_dir/agy_gate.py"
+        cp "$GITHUB_ACTION_PATH/../../modules/review/claude_gate.py" "$gate_dir/claude_gate.py"
+        chmod +x "$gate_dir/claude_gate.py"
+        root=$(pwd -P)
+        jq -nc --arg cmd "python3 \"$gate_dir/claude_gate.py\" --root \"$root\" --allow-wc" \
+          '{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":$cmd,"timeout":5}]}]}}' \
+          > "$settings_file"
+        echo "settings=$settings_file" >> "$GITHUB_OUTPUT"
+
     - name: Prepare JSON schema
       id: schema
       if: steps.mode.outputs.mode == 'action'
@@ -79,8 +97,9 @@ runs:
           --model ${{ inputs.model }}
           --effort ${{ inputs.effort }}
           --max-turns ${{ inputs.turns }}
-          --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(wc:*)"
-          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"
+          --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(wc:*)"
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Bash(git * --output*),Bash(git * -c *),Bash(git * --git-dir*),Bash(git * --work-tree*),Bash(git * --no-index*)"
+          --settings "${{ steps.gate.outputs.settings }}"
           --json-schema '${{ steps.schema.outputs.json }}'
 
     - name: Note a usage limit (Actions)
@@ -130,6 +149,7 @@ runs:
         EFFORT: ${{ inputs.effort }}
         TURNS: ${{ inputs.turns }}
         REPO: ${{ github.repository }}
+        GATE_SETTINGS: ${{ steps.gate.outputs.settings }}
       run: |
         set -euo pipefail
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
@@ -152,10 +172,11 @@ runs:
           --max-turns "$TURNS" \
           --output-format json \
           --json-schema "$schema" \
-          --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(wc:*)" \
-          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task" \
+          --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(wc:*)" \
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Bash(git * --output*),Bash(git * -c *),Bash(git * --git-dir*),Bash(git * --work-tree*),Bash(git * --no-index*)" \
           --permission-mode dontAsk \
           --setting-sources user \
+          --settings "$GATE_SETTINGS" \
           --strict-mcp-config \
           --disable-slash-commands \
           --no-session-persistence \
@@ -199,3 +220,8 @@ runs:
           jq -c '.result' <<< "$parsed"
           echo "$eof"
         } >> "$GITHUB_OUTPUT"
+
+    - name: Clean up confinement gate
+      if: always() && steps.mode.outputs.mode != 'skip'
+      shell: bash
+      run: rm -rf "$RUNNER_TEMP/gaffer-claude-gate" "$RUNNER_TEMP/gaffer-claude-settings.json"

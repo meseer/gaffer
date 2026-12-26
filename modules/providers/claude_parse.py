@@ -118,30 +118,40 @@ def parse_claude_output(
             "message": "",
         }
 
-    parts: list[str] = []
-    if isinstance(res.get("result"), str) and res["result"].strip():
-        parts.append(res["result"].strip())
+    # F2: Only treat `result` prose as an error signal when `is_error` is true, so a
+    # non-error review mentioning "rate limit" or "quota" (e.g. when running out of turns)
+    # is never misclassified as a provider usage limit.
+    error_parts: list[str] = []
+    if is_error and isinstance(res.get("result"), str) and res["result"].strip():
+        error_parts.append(res["result"].strip())
     if isinstance(res.get("errors"), list):
-        parts.extend(str(e).strip() for e in res["errors"] if str(e).strip())
-    if not parts and raw_text.strip() and not res:
-        parts.append(raw_text.strip())
+        error_parts.extend(str(e).strip() for e in res["errors"] if str(e).strip())
+    if not error_parts and raw_text.strip() and not res:
+        error_parts.append(raw_text.strip())
     if stderr_text.strip():
-        parts.append(stderr_text.strip())
-    message = "\n".join(parts)[:2000]
+        error_parts.append(stderr_text.strip())
+    error_text = "\n".join(error_parts)[:2000]
+
+    msg_parts = list(error_parts)
+    if not msg_parts and isinstance(res.get("subtype"), str) and res["subtype"].strip():
+        msg_parts.append(res["subtype"].strip())
+    if not msg_parts and isinstance(res.get("result"), str) and res["result"].strip():
+        msg_parts.append(res["result"].strip())
+    message = "\n".join(msg_parts)[:2000]
 
     reason = "failed"
     limited_until = ""
-    if QUOTA_RE.search(message):
+    if QUOTA_RE.search(error_text):
         reason = "quota limit"
-        if RESET_RE.search(message):
+        if RESET_RE.search(error_text):
             try:
-                reset_dt = limit_mod.reset_at(message, datetime.now(timezone.utc))
+                reset_dt = limit_mod.reset_at(error_text, datetime.now(timezone.utc))
                 limited_until = str(int(reset_dt.timestamp()))
             except Exception:
                 limited_until = "0"
         else:
             limited_until = "0"
-    elif AUTH_RE.search(message):
+    elif AUTH_RE.search(error_text):
         reason = "not logged in"
 
     return {
