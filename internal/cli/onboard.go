@@ -1,0 +1,119 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"strings"
+
+	"github.com/meseer/gaffer/internal/gh"
+	"github.com/meseer/gaffer/internal/macos"
+)
+
+func (a *App) runOnboard(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("onboard", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dir := fs.String("dir", ".", "Local repository checkout directory (for workflow scaffolding)")
+	ref := fs.String("ref", "v1", "gaffer workflow ref to pin (e.g. v1 or v1.0.0-rc1)")
+	ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS runner user")
+	skipRunner := fs.Bool("skip-runner", false, "Skip macOS LaunchDaemon runner registration")
+	skipWorkflows := fs.Bool("skip-workflows", false, "Skip writing .github/workflows/* locally")
+	withConfig := fs.Bool("with-config", false, "Also create starter .github/gaffer.yml")
+	allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
+	yes := fs.Bool("yes", false, "Accept default answers without prompting")
+	dryRun := fs.Bool("dry-run", false, "Preview all actions without changing files or system state")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+
+	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
+	if err != nil {
+		return err
+	}
+
+	// F3: when writing workflows into --dir, ensure --dir's git origin agrees with the target repo.
+	client := gh.Client{Exec: a.Exec}
+	if !*skipWorkflows && len(fs.Args()) == 1 {
+		if dirRepo, err := client.DetectRepoFromGit(ctx, *dir); err == nil && !strings.EqualFold(dirRepo, repo) {
+			return fmt.Errorf(
+				"directory %q points to %s, not %s (pass --dir <matching checkout> or --skip-workflows)",
+				*dir, dirRepo, repo,
+			)
+		}
+	}
+
+	reader := bufio.NewReader(a.In)
+	confirm := func(prompt string, defaultYes bool) bool {
+		if *yes {
+			return defaultYes
+		}
+		hint := "[y/N]"
+		if defaultYes {
+			hint = "[Y/n]"
+		}
+		fmt.Fprintf(a.Out, "%s %s ", prompt, hint)
+		line, err := reader.ReadString('\n')
+		if err != nil && line == "" {
+			return false
+		}
+		ans := strings.TrimSpace(strings.ToLower(line))
+		if ans == "" {
+			return defaultYes
+		}
+		return ans == "y" || ans == "yes"
+	}
+
+	fmt.Fprintf(a.Out, "=== Onboarding %s to gaffer ===\n\n", repo)
+
+	if !*skipWorkflows {
+		if confirm("1. Scaffold thin review workflows & AGENTS.md in "+*dir+"?", true) {
+			if err := a.Enable(EnableOptions{
+				Dir:          *dir,
+				Ref:          *ref,
+				Modules:      []string{"review"},
+				WithRetry:    true,
+				WithConfig:   *withConfig,
+				WithAgentsMD: true,
+				DryRun:       *dryRun,
+			}); err != nil {
+				return err
+			}
+			fmt.Fprintln(a.Out)
+		}
+	}
+
+	if !*skipRunner {
+		if confirm("2. Register headless macOS LaunchDaemon runner under "+*ciUser+"?", true) {
+			mgr := a.newManager()
+			if err := mgr.Add(ctx, macos.AddOptions{
+				Repo:        repo,
+				CIUser:      *ciUser,
+				AllowPublic: *allowPublic,
+				DryRun:      *dryRun,
+				Out:         a.Out,
+			}); err != nil {
+				return err
+			}
+			fmt.Fprintln(a.Out)
+		}
+	}
+
+	// Check optional CLAUDE_CODE_OAUTH_TOKEN secret.
+	if secrets, err := client.SecretNames(ctx, repo); err == nil {
+		if !secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
+			fmt.Fprintf(a.Out, "3. CLAUDE_CODE_OAUTH_TOKEN is not set on %s.\n", repo)
+			fmt.Fprintf(a.Out, "   Without it, Antigravity-authored PRs cannot be reviewed by Claude Actions.\n")
+			fmt.Fprintf(a.Out, "   Set it anytime with: gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo %s\n\n", repo)
+		} else {
+			fmt.Fprintf(a.Out, "3. CLAUDE_CODE_OAUTH_TOKEN is already configured on %s.\n\n", repo)
+		}
+	}
+
+	if *dryRun {
+		return nil
+	}
+
+	fmt.Fprintln(a.Out, "=== Running doctor check ===")
+	return a.runDoctor(ctx, []string{"--dir", *dir, "--ci-user", *ciUser, repo})
+}

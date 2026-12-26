@@ -1,17 +1,30 @@
 # gaffer
 
-Shared agent automation and adversarial PR review workflows for `meseer/*` repositories.
+Shared agent automation, adversarial PR review workflows, and onboarding CLI for `meseer/*` repositories.
 
 ## Capabilities
 
 | Module | Status | What it does |
 |---|---|---|
+| `cmd/gaffer` | Active | Zero-dependency Go CLI for guided repo onboarding (`gaffer onboard`, `enable`, `runner add\|list\|remove\|prune`, `doctor`) |
 | `modules/providers/` | Active | Shared model tier mapping (`models.json`), quota reset parsing (`limit.py`, `codex_quota.py`), and PR author-provider detection (`author.py`) |
-| `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Claude Code Actions, and opt-in Codex, with structured findings, risk tiers, and quota cooldown retries |
+| `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Claude Code Actions, and opt-in Codex, with `.github/gaffer.yml` support, structured findings, risk tiers, and quota cooldown retries |
 | `modules/steward/` | Planned | Weekly codebase health steward |
 | `modules/linear/` | Planned | Shared Linear issue scheduler, claiming, handoffs, and multi-provider build orchestration |
 
-## Quick start (caller repository)
+## Quick start
+
+### Option 1: Single-command onboarding via `gaffer` CLI (recommended)
+
+```bash
+# Build/install locally (see docs/cli.md):
+go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
+
+# From inside any repository checkout:
+gaffer onboard
+```
+
+### Option 2: Manual workflow file
 
 Add `.github/workflows/review.yml` (~25 lines) to a repository:
 
@@ -47,10 +60,11 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-No other files are required. See [docs/adopting.md](docs/adopting.md) for runner setup and optional per-repo overrides, and [docs/review.md](docs/review.md) for how the review engine works.
+No other files are required; optional per-repo overrides live in `.github/gaffer.yml`. See [docs/cli.md](docs/cli.md), [docs/adopting.md](docs/adopting.md), and [docs/review.md](docs/review.md).
 
 ## Run tests locally
 
 ```bash
 python3 -m unittest discover -s modules/review/tests -v
+go test -race ./...
 ```

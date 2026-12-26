@@ -31,9 +31,10 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_default_backends_omit_codex(self):
         """F5: Codex is opt-in; default backends are Antigravity and Claude."""
-        for rel in (".github/workflows/review.yml", "actions/review-prepare/action.yml"):
+        for rel in ("modules/review/config.py", "modules/providers/author.py"):
             text = read(rel)
             self.assertIn("'[\"antigravity\",\"claude\"]'", text, rel)
+        self.assertIn(".github/gaffer.yml", read(".github/workflows/review.yml"))
 
     def test_caller_templates_do_not_use_secrets_inherit(self):
         """S3: Callers should pass CLAUDE_CODE_OAUTH_TOKEN explicitly, never secrets: inherit."""
@@ -71,6 +72,11 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("<key>HOME</key><string>/Users/ci</string>", text)
         self.assertIn("<key>ACTIONS_RUNNER_SVC</key><string>1</string>", text)
         self.assertLess(text.index("./config.sh"), text.index("cp /Users/ci/actions-runner/.path"))
+
+    def test_prepare_exports_head_before_config_validation(self):
+        """F8: Prepare must export head before parsing .github/gaffer.yml so errors report on commit status."""
+        text = read("actions/review-prepare/action.yml")
+        self.assertLess(text.index('echo "head=$pr_head"'), text.index("modules/review/config.py"))
 
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""

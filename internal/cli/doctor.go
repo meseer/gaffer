@@ -1,0 +1,328 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+
+	"github.com/meseer/gaffer/internal/gh"
+	"github.com/meseer/gaffer/internal/macos"
+)
+
+func (a *App) runDoctor(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dir := fs.String("dir", ".", "Local repository checkout directory")
+	ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS runner user")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+	if len(fs.Args()) > 1 {
+		return fmt.Errorf("unexpected extra arguments: %s", strings.Join(fs.Args()[1:], " "))
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	mgr := a.newManager()
+	ok := true
+
+	check := func(name string, err error, detail string) {
+		if err != nil {
+			ok = false
+			fmt.Fprintf(a.Out, "✗ %-24s %v\n", name, err)
+		} else {
+			fmt.Fprintf(a.Out, "✓ %-24s %s\n", name, detail)
+		}
+	}
+	warn := func(name, detail string) {
+		fmt.Fprintf(a.Out, "! %-24s %s\n", name, detail)
+	}
+
+	// 1. gh CLI & auth
+	if _, err := a.Exec.LookPath("gh"); err != nil {
+		check("gh CLI", err, "")
+	} else if err := client.AuthOK(ctx); err != nil {
+		check("gh auth", err, "")
+	} else {
+		check("gh auth", nil, "authenticated")
+	}
+
+	// 2. Headless ci user
+	if _, err := a.Exec.Output(ctx, "id", *ciUser); err != nil {
+		check("runner user ("+*ciUser+")", err, "")
+	} else {
+		check("runner user ("+*ciUser+")", nil, "present")
+	}
+
+	// 3. Free disk space on /
+	if dfOut, err := a.Exec.Output(ctx, "df", "-h", "/"); err == nil {
+		lines := strings.Split(strings.TrimSpace(dfOut), "\n")
+		if len(lines) >= 2 {
+			fields := strings.Fields(lines[1])
+			if len(fields) >= 4 {
+				check("disk space (/)", nil, fields[3]+" available")
+			}
+		}
+	}
+
+	// 4. Managed LaunchDaemon runners
+	if runners, err := mgr.List(ctx); err == nil {
+		if len(runners) == 0 {
+			warn("gaffer runners", "none registered yet (run `gaffer runner add <owner/repo>`)")
+		} else {
+			online := 0
+			var bad []string
+			for _, r := range runners {
+				if r.DaemonUp && r.GitHub != nil && r.GitHub.Status == "online" {
+					online++
+				} else {
+					state := "offline"
+					if !r.DaemonUp {
+						state = "daemon stopped"
+					} else if r.GitHub == nil {
+						state = "not found on GitHub"
+					}
+					bad = append(bad, fmt.Sprintf("%s (%s)", r.Label, state))
+				}
+			}
+			if online < len(runners) {
+				check("gaffer runners", fmt.Errorf("%d/%d online: %s", online, len(runners), strings.Join(bad, ", ")), "")
+			} else {
+				check("gaffer runners", nil, fmt.Sprintf("%d/%d online", online, len(runners)))
+			}
+		}
+	}
+
+	// 5. Local .github/gaffer.yml validation (if present)
+	cfgPath := filepath.Join(*dir, ".github", "gaffer.yml")
+	if raw, err := os.ReadFile(cfgPath); err == nil {
+		if err := ValidateGafferYML(string(raw)); err != nil {
+			check(".github/gaffer.yml", err, "")
+		} else {
+			check(".github/gaffer.yml", nil, "valid")
+		}
+	}
+
+	// 6. Optional repository checks (explicit arg or git repo in --dir)
+	repo, repoErr := a.resolveRepoFromDir(ctx, *dir, fs.Args())
+	if repoErr == nil && repo != "" {
+		fmt.Fprintf(a.Out, "\nRepository: %s\n", repo)
+		if info, err := client.Repo(ctx, repo); err != nil {
+			check("repo access", err, "")
+		} else {
+			vis := "private"
+			if !info.Private {
+				vis = "public"
+			}
+			check("repo visibility", nil, vis)
+		}
+
+		var repoRunners []gh.RunnerInfo
+		if runners, err := client.Runners(ctx, repo); err != nil {
+			check("repo runners", err, "")
+		} else if len(runners) == 0 {
+			warn("repo runners", "none registered (run `gaffer runner add "+repo+"`)")
+		} else {
+			repoRunners = runners
+			var parts, offline []string
+			for _, r := range runners {
+				parts = append(parts, fmt.Sprintf("%s=%s", r.Name, r.Status))
+				if r.Status != "online" {
+					offline = append(offline, r.Name)
+				}
+			}
+			if len(offline) > 0 {
+				check("repo runners", fmt.Errorf("offline: %s (%s)", strings.Join(offline, ", "), strings.Join(parts, ", ")), "")
+			} else {
+				check("repo runners", nil, strings.Join(parts, ", "))
+			}
+		}
+
+		if vars, err := client.Variables(ctx, repo); err == nil {
+			if v, exists := vars["REVIEW_RUNNER"]; exists {
+				if err := checkReviewRunnerMatch(v, repoRunners); err != nil {
+					check("REVIEW_RUNNER var", err, "")
+				} else {
+					check("REVIEW_RUNNER var", nil, v)
+				}
+			} else {
+				warn("REVIEW_RUNNER var", "unset (Prepare/Verdict will run on ubuntu-latest)")
+			}
+		}
+
+		if secrets, err := client.SecretNames(ctx, repo); err == nil {
+			if secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
+				check("CLAUDE_CODE_OAUTH_TOKEN", nil, "configured")
+			} else {
+				warn("CLAUDE_CODE_OAUTH_TOKEN", "not set (Claude Actions reviewer will be skipped)")
+			}
+		}
+	}
+
+	if !ok {
+		return fmt.Errorf("doctor found one or more failing checks")
+	}
+	return nil
+}
+
+func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
+	var single string
+	if err := json.Unmarshal([]byte(raw), &single); err == nil {
+		// GitHub-hosted label like "ubuntu-latest" needs no self-hosted match.
+		if single != "self-hosted" {
+			return nil
+		}
+	}
+	var wantLabels []string
+	if err := json.Unmarshal([]byte(raw), &wantLabels); err != nil {
+		return fmt.Errorf("invalid JSON in REVIEW_RUNNER (%q): %w", raw, err)
+	}
+	if len(wantLabels) == 0 {
+		return fmt.Errorf("REVIEW_RUNNER is empty")
+	}
+	needsSelfHosted := false
+	for _, l := range wantLabels {
+		if strings.EqualFold(l, "self-hosted") {
+			needsSelfHosted = true
+			break
+		}
+	}
+	if !needsSelfHosted {
+		return nil
+	}
+	for _, r := range runners {
+		if r.Status != "online" {
+			continue
+		}
+		have := make(map[string]bool, len(r.Labels))
+		for _, l := range r.Labels {
+			have[strings.ToLower(l.Name)] = true
+		}
+		all := true
+		for _, w := range wantLabels {
+			if !have[strings.ToLower(w)] {
+				all = false
+				break
+			}
+		}
+		if all {
+			return nil
+		}
+	}
+	return fmt.Errorf("no online runner matches REVIEW_RUNNER=%s", raw)
+}
+
+var (
+	validSections   = map[string]bool{"review": true, "steward": true, "linear": true}
+	validReviewKeys = map[string]bool{"backends": true, "high_risk": true, "light": true}
+	validBackends   = map[string]bool{"antigravity": true, "claude": true, "codex": true}
+	yamlKeyRe       = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:\s*(.*)$`)
+)
+
+// ValidateGafferYML mirrors modules/review/config.py's strict validation rules.
+func ValidateGafferYML(text string) error {
+	section := ""
+	currentListKey := ""
+	for idx, raw := range strings.Split(text, "\n") {
+		lineNo := idx + 1
+		if strings.Contains(raw, "\t") {
+			return fmt.Errorf("line %d: tabs are not supported; use spaces", lineNo)
+		}
+		cleaned := stripYAMLComment(raw)
+		trimmed := strings.TrimSpace(cleaned)
+		if trimmed == "" {
+			continue
+		}
+		indent := len(cleaned) - len(strings.TrimLeft(cleaned, " "))
+		if indent == 0 {
+			currentListKey = ""
+			if !strings.HasSuffix(trimmed, ":") {
+				return fmt.Errorf("line %d: expected top-level section ending with ':'", lineNo)
+			}
+			sec := strings.TrimSpace(strings.TrimSuffix(trimmed, ":"))
+			if !validSections[sec] {
+				return fmt.Errorf("line %d: unknown section %q", lineNo, sec)
+			}
+			section = sec
+			continue
+		}
+		if section == "" {
+			return fmt.Errorf("line %d: indented line outside any section", lineNo)
+		}
+		if strings.HasPrefix(trimmed, "- ") || trimmed == "-" {
+			if currentListKey == "" {
+				return fmt.Errorf("line %d: unexpected list item", lineNo)
+			}
+			item := unquoteYAML(strings.TrimSpace(trimmed[1:]))
+			if section == "review" && currentListKey == "backends" && !validBackends[strings.ToLower(item)] {
+				return fmt.Errorf("line %d: unknown backend %q", lineNo, item)
+			}
+			continue
+		}
+		m := yamlKeyRe.FindStringSubmatch(trimmed)
+		if len(m) != 3 {
+			return fmt.Errorf("line %d: unsupported YAML syntax %q", lineNo, trimmed)
+		}
+		key, val := m[1], strings.TrimSpace(m[2])
+		if section == "review" && !validReviewKeys[key] {
+			return fmt.Errorf("line %d: unknown key %q under review", lineNo, key)
+		}
+		if strings.HasPrefix(val, "[") && !strings.HasSuffix(val, "]") {
+			return fmt.Errorf("line %d: multiline inline lists are not supported; use block list syntax", lineNo)
+		}
+		if val == "" {
+			currentListKey = key
+			continue
+		}
+		currentListKey = ""
+		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+			inner := strings.TrimSpace(val[1 : len(val)-1])
+			if inner != "" {
+				for _, part := range strings.Split(inner, ",") {
+					item := unquoteYAML(part)
+					if section == "review" && key == "backends" && !validBackends[strings.ToLower(item)] {
+						return fmt.Errorf("line %d: unknown backend %q", lineNo, item)
+					}
+				}
+			}
+			continue
+		}
+		if section == "review" && validReviewKeys[key] {
+			return fmt.Errorf("line %d: review.%s must be a list (got scalar %q)", lineNo, key, val)
+		}
+	}
+	return nil
+}
+
+func stripYAMLComment(line string) string {
+	inSingle, inDouble := false, false
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case '\'':
+			if !inDouble {
+				inSingle = !inSingle
+			}
+		case '"':
+			if !inSingle {
+				inDouble = !inDouble
+			}
+		case '#':
+			if !inSingle && !inDouble && (i == 0 || line[i-1] == ' ') {
+				return line[:i]
+			}
+		}
+	}
+	return line
+}
+
+func unquoteYAML(val string) string {
+	val = strings.TrimSpace(val)
+	if len(val) >= 2 && ((val[0] == '\'' && val[len(val)-1] == '\'') || (val[0] == '"' && val[len(val)-1] == '"')) {
+		return val[1 : len(val)-1]
+	}
+	return val
+}

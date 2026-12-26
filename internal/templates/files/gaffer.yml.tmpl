@@ -1,0 +1,14 @@
+# Optional gaffer configuration (read from main).
+# Delete this file if gaffer's built-in defaults are sufficient.
+
+review:
+  # Default backends: [antigravity, claude] (opt in to codex by adding it here)
+  # backends: [antigravity, claude]
+
+  # Extra repo-specific paths that always receive a `high`-tier review:
+  high_risk:
+    # - src/queries.ts
+
+  # Extra paths kept at `light`-tier review:
+  # light:
+  #   - generated/*

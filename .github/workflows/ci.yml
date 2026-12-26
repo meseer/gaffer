@@ -18,6 +18,16 @@ jobs:
       - name: Run Python unit tests
         run: python3 -m unittest discover -s modules/review/tests -v
 
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Vet and test Go CLI
+        run: |
+          go vet ./...
+          go test -race -v ./...
+          go build ./cmd/gaffer
+
       - name: Check shell scripts and JSON schemas
         run: |
           set -euo pipefail

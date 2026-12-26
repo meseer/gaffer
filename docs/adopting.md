@@ -1,5 +1,11 @@
 # Adopting `gaffer` in a repository
 
+> **Fastest path:** Use the [`gaffer` CLI](cli.md) to scaffold workflows, register the headless Mac runner, and check repo secrets in one command:
+> ```bash
+> gaffer onboard meseer/<repo>
+> ```
+> The manual steps below document everything `gaffer onboard` automates.
+
 ## 1. Zero-config workflow
 
 Add `.github/workflows/review.yml` (passing only the optional secret `gaffer` uses—never `secrets: inherit`):
@@ -121,6 +127,16 @@ Under a personal GitHub account, self-hosted runners are registered per reposito
 
 All customization is optional and read from `main`:
 
+- **`.github/gaffer.yml`** — Single declarative config file for all `gaffer` modules (omit if defaults are enough):
+  ```yaml
+  review:
+    # backends: [antigravity, claude, codex]  # opt in to Codex
+    high_risk:
+      - src/queries.ts
+      - src/people.ts
+    light:
+      - generated/*
+  ```
 - **`.github/review/instructions.md`** — Extra repo-specific guidance appended to `gaffer`'s base review prompt.
 - **`.github/review/prompt.md`** — Full prompt replacement (e.g. for repos like `pitchside` with their own numbered standards doc).
 - **`.github/review/tier.sh`** — Custom path → `high`/`normal`/`light` script (or pass `high_risk_globs` / `light_globs` inputs in `review.yml`).

@@ -1,0 +1,59 @@
+# Builds cross-platform `gaffer` CLI archives and attaches them to a GitHub Release
+# whenever a semver tag (`v1.0.0`, `v1.1.0-rc1`, ...) is pushed.
+
+name: Release CLI
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish gaffer CLI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Build release archives
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          for target in darwin/arm64 darwin/amd64 linux/amd64; do
+            os=${target%/*}
+            arch=${target#*/}
+            stage=$(mktemp -d)
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w -X main.version=$TAG" \
+              -o "$stage/gaffer" ./cmd/gaffer
+            tar -C "$stage" -czf "dist/gaffer_${TAG}_${os}_${arch}.tar.gz" gaffer
+            rm -rf "$stage"
+          done
+          (cd dist && sha256sum gaffer_*.tar.gz > SHA256SUMS.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          prerelease=""
+          if [[ "$TAG" == *-* ]]; then
+            prerelease="--prerelease"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            # shellcheck disable=SC2086
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes $prerelease
+          fi
