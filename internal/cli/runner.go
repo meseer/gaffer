@@ -59,10 +59,11 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		if !*noPlugins {
 			fmt.Fprintln(a.Out)
 			if err := plugins.Install(plugins.Options{
-				HomeDir: a.HomeDir,
-				DryRun:  *dryRun,
-				Out:     a.Out,
-				Exec:    a.Exec,
+				HomeDir:   a.HomeDir,
+				Automatic: true,
+				DryRun:    *dryRun,
+				Out:       a.Out,
+				Exec:      a.Exec,
 			}); err != nil {
 				st := term.ForWriter(a.Out)
 				fmt.Fprintf(a.Out, "%s Status plugins skipped: %v\n", st.Yellow("!"), err)

@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,12 +23,14 @@ const (
 
 // Options controls where TUI status plugins are installed and which clients to configure.
 type Options struct {
-	HomeDir     string // default: os.UserHomeDir()
-	OnlyClaude  bool
-	OnlyAgy     bool
-	DryRun      bool
-	Out         io.Writer
-	Exec        executil.Runner
+	HomeDir       string // default: os.UserHomeDir()
+	OnlyClaude    bool
+	OnlyAgy       bool
+	Automatic     bool // true when called automatically from `runner add` or `onboard`
+	ReplaceLegacy bool // allow replacing legacy tools/ci-runner/mod even without runners.json
+	DryRun        bool
+	Out           io.Writer
+	Exec          executil.Runner
 }
 
 // StatusReport summarizes local TUI status plugin installation state.
@@ -56,6 +59,42 @@ func claudeSettingsPath(home string) string {
 
 func agyPluginPath(home string) string {
 	return filepath.Join(home, ".gemini", "config", "plugins", AgyPluginLinkName)
+}
+
+func runnersConfigPath(home string) string {
+	return filepath.Join(home, ".config", "gaffer", "runners.json")
+}
+
+func hasConfiguredRunners(home string) bool {
+	raw, err := os.ReadFile(runnersConfigPath(home))
+	if err != nil {
+		return false
+	}
+	var entries []map[string]any
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return false
+	}
+	return len(entries) > 0
+}
+
+func findLegacyClaudePlugin(settingsPath string) string {
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return ""
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return ""
+	}
+	envMap, _ := m["env"].(map[string]any)
+	dirs, _ := envMap["CLAUDE_CODE_PLUGIN_DIRS"].(string)
+	for _, part := range strings.Split(dirs, ":") {
+		p := strings.TrimSpace(part)
+		if isLegacyCIRunnerPluginPath(p) {
+			return p
+		}
+	}
+	return ""
 }
 
 func hasClient(home, dirName, binName string, execRunner executil.Runner) bool {
@@ -95,20 +134,27 @@ func Install(opts Options) error {
 	agyDest := filepath.Join(baseDir, AgyPluginDirName)
 
 	if wantClaude {
-		if opts.DryRun {
-			fmt.Fprintf(out, "%s Would extract Claude status plugin to %s and update %s\n", st.Dim("[dry-run]"), claudeDest, claudeSettingsPath(home))
+		settingsPath := claudeSettingsPath(home)
+		legacy := findLegacyClaudePlugin(settingsPath)
+		if legacy != "" && (opts.Automatic || (!opts.ReplaceLegacy && !hasConfiguredRunners(home))) {
+			fmt.Fprintf(out, "%s Kept existing legacy Claude plugin (%s) in %s so non-gaffer runners stay visible.\n",
+				st.Yellow("!"), legacy, settingsPath)
+			fmt.Fprintf(out, "  %s To switch to gaffer's multi-runner band:\n", st.Dim("How to switch:"))
+			fmt.Fprintf(out, "    1. Add non-gaffer runners to %s (see docs/status.md)\n", runnersConfigPath(home))
+			fmt.Fprintf(out, "    2. Run `gaffer plugins install --claude` (or `--replace-legacy` if no legacy runners remain)\n")
+		} else if opts.DryRun {
+			fmt.Fprintf(out, "%s Would extract Claude status plugin to %s and update %s\n", st.Dim("[dry-run]"), claudeDest, settingsPath)
 		} else {
 			if err := extractSubtree(ClaudePluginDirName, claudeDest); err != nil {
 				return fmt.Errorf("extract claude-runner plugin: %w", err)
 			}
-			replacedLegacy, err := updateClaudeSettings(claudeSettingsPath(home), claudeDest, false)
+			replacedLegacy, err := updateClaudeSettings(settingsPath, claudeDest, false)
 			if err != nil {
-				return fmt.Errorf("update %s: %w", claudeSettingsPath(home), err)
+				return fmt.Errorf("update %s: %w", settingsPath, err)
 			}
 			fmt.Fprintf(out, "%s Claude Code status plugin installed (%s)\n", st.Green("✓"), claudeDest)
 			if replacedLegacy != "" {
 				fmt.Fprintf(out, "  %s Replaced legacy %s in CLAUDE_CODE_PLUGIN_DIRS\n", st.Yellow("!"), replacedLegacy)
-				fmt.Fprintf(out, "  %s Add any non-gaffer runners to ~/.config/gaffer/runners.json so they stay visible too.\n", st.Dim("Tip:"))
 			}
 			fmt.Fprintf(out, "  %s Restart interactive Claude Code sessions to see the live runner band.\n", st.Dim("Note:"))
 		}
@@ -125,12 +171,12 @@ func Install(opts Options) error {
 			if err := os.MkdirAll(filepath.Dir(linkPath), 0o755); err != nil {
 				return fmt.Errorf("create %s: %w", filepath.Dir(linkPath), err)
 			}
-			// Replace an existing symlink (or old gaffer-managed copy) cleanly.
+			// Replace an existing symlink cleanly; refuse to clobber a hand-created directory.
 			if info, err := os.Lstat(linkPath); err == nil {
 				if info.Mode()&os.ModeSymlink != 0 {
 					_ = os.Remove(linkPath)
 				} else {
-					return fmt.Errorf("%s already exists as a non-symlink directory; remove it first or run 'gaffer plugins uninstall'", linkPath)
+					return fmt.Errorf("%s already exists as a non-symlink directory; remove it by hand (e.g. rm -rf %s) and re-run", linkPath, linkPath)
 				}
 			}
 			if err := os.Symlink(agyDest, linkPath); err != nil {
@@ -308,16 +354,27 @@ func isLegacyCIRunnerPluginPath(p string) bool {
 }
 
 // updateClaudeSettings preserves all existing settings in ~/.claude/settings.json and
-// updates env.CLAUDE_CODE_PLUGIN_DIRS atomically. Returns any legacy ci-runner path replaced.
+// updates env.CLAUDE_CODE_PLUGIN_DIRS atomically. If settingsPath is a symlink (e.g. into
+// a dotfiles repo), the symlink target is updated in place so the link is preserved.
 func updateClaudeSettings(settingsPath, pluginDir string, removeOnly bool) (string, error) {
+	targetPath := settingsPath
+	if resolved, err := filepath.EvalSymlinks(settingsPath); err == nil {
+		targetPath = resolved
+	}
+
 	settings := map[string]any{}
 	fileMode := fs.FileMode(0o600)
-	if info, err := os.Stat(settingsPath); err == nil {
+	if info, err := os.Stat(targetPath); err == nil {
 		fileMode = info.Mode().Perm()
 	}
-	if raw, err := os.ReadFile(settingsPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
-		if err := json.Unmarshal(raw, &settings); err != nil {
+	if raw, err := os.ReadFile(targetPath); err == nil && len(strings.TrimSpace(string(raw))) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.UseNumber()
+		if err := dec.Decode(&settings); err != nil {
 			return "", fmt.Errorf("parse JSON in %s: %w", settingsPath, err)
+		}
+		if settings == nil {
+			settings = map[string]any{}
 		}
 	}
 
@@ -377,21 +434,23 @@ func updateClaudeSettings(settingsPath, pluginDir string, removeOnly bool) (stri
 		envMap["CLAUDE_CODE_PLUGIN_DIRS"] = strings.Join(kept, ":")
 	}
 
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
 		return "", err
 	}
-	encoded, err := json.MarshalIndent(settings, "", "  ")
-	if err != nil {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(settings); err != nil {
 		return "", err
 	}
-	encoded = append(encoded, '\n')
 
-	tmp, err := os.CreateTemp(filepath.Dir(settingsPath), "settings-*.json.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(targetPath), "settings-*.json.tmp")
 	if err != nil {
 		return "", err
 	}
 	tmpPath := tmp.Name()
-	if _, err := tmp.Write(encoded); err != nil {
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
 		tmp.Close()
 		os.Remove(tmpPath)
 		return "", err
@@ -404,7 +463,7 @@ func updateClaudeSettings(settingsPath, pluginDir string, removeOnly bool) (stri
 		os.Remove(tmpPath)
 		return "", err
 	}
-	if err := os.Rename(tmpPath, settingsPath); err != nil {
+	if err := os.Rename(tmpPath, targetPath); err != nil {
 		os.Remove(tmpPath)
 		return "", err
 	}

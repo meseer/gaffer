@@ -102,7 +102,11 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 
 	// 4b. Daily disk prune LaunchDaemon & TUI status plugins
 	if exists, loaded := mgr.PruneScheduleStatus(ctx); exists && loaded {
-		check("daily disk prune", nil, "scheduled (04:30 daily)")
+		if current, err := mgr.PruneScriptCurrent(ctx, *ciUser, 14); err == nil && !current {
+			warn("daily disk prune", "installed script is out of date (run `gaffer runner prune --install` to update)")
+		} else {
+			check("daily disk prune", nil, "scheduled (04:30 daily)")
+		}
 	} else if exists {
 		warn("daily disk prune", "plist installed but daemon not loaded (run `gaffer runner prune --install`)")
 	} else {
@@ -142,12 +146,14 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 	repo, repoErr := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if repoErr == nil && repo != "" {
 		fmt.Fprintf(a.Out, "\n%s\n", st.Bold("Repository: "+repo))
+		isPublic := false
 		if info, err := client.Repo(ctx, repo); err != nil {
 			check("repo access", err, "")
 		} else {
 			vis := "private"
 			if !info.Private {
 				vis = "public"
+				isPublic = true
 			}
 			check("repo visibility", nil, vis)
 		}
@@ -170,6 +176,16 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 				check("repo runners", fmt.Errorf("offline: %s (%s)", strings.Join(offline, ", "), strings.Join(parts, ", ")), "")
 			} else {
 				check("repo runners", nil, strings.Join(parts, ", "))
+			}
+		}
+
+		if isPublic && len(repoRunners) > 0 {
+			if policy, err := client.ForkPRApprovalPolicy(ctx, repo); err != nil {
+				check("fork PR approval", err, "")
+			} else if policy != "all_external_contributors" {
+				check("fork PR approval", fmt.Errorf("policy is %q, must be all_external_contributors on public repos with a self-hosted runner", policy), "")
+			} else {
+				check("fork PR approval", nil, policy)
 			}
 		}
 

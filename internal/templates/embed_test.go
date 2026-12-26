@@ -1,6 +1,9 @@
 package templates
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -93,9 +96,116 @@ func TestRenderLaunchDaemonPlist(t *testing.T) {
 	if err != nil {
 		t.Fatalf("render prune.plist.tmpl: %v", err)
 	}
-	for _, want := range []string{"<string>gaffer.prune</string>", "<string>/usr/local/libexec/gaffer-ci-prune.sh</string>", "<integer>4</integer>", "<integer>30</integer>"} {
+	for _, want := range []string{"<string>gaffer.prune</string>", "<string>/usr/local/libexec/gaffer-ci-prune.sh</string>", "<string>--log</string>", "<integer>4</integer>", "<integer>30</integer>"} {
 		if !strings.Contains(prunePlist, want) {
 			t.Errorf("prune.plist.tmpl missing %q:\n%s", want, prunePlist)
 		}
+	}
+
+	pubPlist, err := Render("launchdaemon.plist.tmpl", LaunchDaemonData{
+		Repo:           "meseer/gaffer",
+		RunnerName:     "gaffer-ci",
+		Label:          "gaffer.runner.gaffer",
+		UserName:       "ci",
+		HomeDir:        "/Users/ci",
+		WorkingDir:     "/Users/ci/runners/gaffer",
+		HookJobStarted: "/usr/local/libexec/gaffer-reject-forks.sh",
+	})
+	if err != nil {
+		t.Fatalf("render public plist: %v", err)
+	}
+	if !strings.Contains(pubPlist, "<key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>/usr/local/libexec/gaffer-reject-forks.sh</string>") {
+		t.Errorf("public plist missing ACTIONS_RUNNER_HOOK_JOB_STARTED:\n%s", pubPlist)
+	}
+	if strings.Contains(plist, "ACTIONS_RUNNER_HOOK_JOB_STARTED") {
+		t.Errorf("private plist should not set ACTIONS_RUNNER_HOOK_JOB_STARTED")
+	}
+}
+
+func TestRejectForksHookBehavior(t *testing.T) {
+	script, err := Render("reject-forks.sh.tmpl", nil)
+	if err != nil {
+		t.Fatalf("render reject-forks.sh.tmpl: %v", err)
+	}
+	dir := t.TempDir()
+	hookPath := filepath.Join(dir, "gaffer-reject-forks.sh")
+	if err := os.WriteFile(hookPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name      string
+		eventName string
+		payload   string
+		wantOK    bool
+	}{
+		{
+			name:      "same-repo pull_request allowed",
+			eventName: "pull_request",
+			payload:   `{"repository":{"full_name":"meseer/gaffer"},"pull_request":{"head":{"repo":{"full_name":"meseer/gaffer"}}}}`,
+			wantOK:    true,
+		},
+		{
+			name:      "fork pull_request rejected",
+			eventName: "pull_request",
+			payload:   `{"repository":{"full_name":"meseer/gaffer"},"pull_request":{"head":{"repo":{"full_name":"evil/gaffer"}}}}`,
+			wantOK:    false,
+		},
+		{
+			name:      "deleted-fork pull_request rejected",
+			eventName: "pull_request",
+			payload:   `{"repository":{"full_name":"meseer/gaffer"},"pull_request":{"head":{"repo":null}}}`,
+			wantOK:    false,
+		},
+		{
+			name:      "fork workflow_run rejected",
+			eventName: "workflow_run",
+			payload:   `{"repository":{"full_name":"meseer/gaffer"},"workflow_run":{"head_repository":{"full_name":"evil/gaffer"}}}`,
+			wantOK:    false,
+		},
+		{
+			name:      "same-repo push allowed",
+			eventName: "push",
+			payload:   `{"repository":{"full_name":"meseer/gaffer"}}`,
+			wantOK:    true,
+		},
+		{
+			name:      "same-repo issue_comment allowed",
+			eventName: "issue_comment",
+			payload:   `{"repository":{"full_name":"meseer/gaffer"},"issue":{"number":11,"pull_request":{}}}`,
+			wantOK:    true,
+		},
+		{
+			name:      "missing payload fails closed",
+			eventName: "pull_request",
+			payload:   "",
+			wantOK:    false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			eventPath := ""
+			if tc.payload != "" {
+				eventPath = filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "_")+".json")
+				if err := os.WriteFile(eventPath, []byte(tc.payload), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command("/bin/bash", "-e", hookPath)
+			cmd.Env = []string{
+				"PATH=/usr/bin:/bin",
+				"GITHUB_REPOSITORY=meseer/gaffer",
+				"GITHUB_EVENT_NAME=" + tc.eventName,
+				"GITHUB_EVENT_PATH=" + eventPath,
+			}
+			out, err := cmd.CombinedOutput()
+			if tc.wantOK && err != nil {
+				t.Fatalf("expected hook to allow %s, got err=%v output=%s", tc.name, err, string(out))
+			}
+			if !tc.wantOK && err == nil {
+				t.Fatalf("expected hook to reject %s, but it exited 0 (output=%s)", tc.name, string(out))
+			}
+		})
 	}
 }

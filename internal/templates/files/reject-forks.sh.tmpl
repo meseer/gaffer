@@ -1,0 +1,74 @@
+#!/bin/bash
+# Root-owned ACTIONS_RUNNER_HOOK_JOB_STARTED hook for public repositories.
+# Installed at /usr/local/libexec/gaffer-reject-forks.sh (root:wheel, 0755).
+# Fails closed BEFORE any workflow step runs if the job originates from a fork.
+set -euo pipefail
+
+PY=/usr/bin/python3
+if [ ! -x "$PY" ]; then
+    PY=$(command -v python3 || true)
+fi
+if [ -z "$PY" ]; then
+    echo "::error::gaffer-reject-forks: python3 not found; refusing job." >&2
+    exit 1
+fi
+
+exec "$PY" - "${GITHUB_EVENT_PATH:-}" "${GITHUB_REPOSITORY:-}" "${GITHUB_EVENT_NAME:-}" <<'PY'
+import json
+import sys
+
+event_path, repo, event_name = sys.argv[1], sys.argv[2], sys.argv[3]
+if not repo or not event_path:
+    print("::error::gaffer-reject-forks: missing GITHUB_REPOSITORY or GITHUB_EVENT_PATH; refusing job.", file=sys.stderr)
+    sys.exit(1)
+
+try:
+    with open(event_path, encoding="utf-8") as f:
+        event = json.load(f)
+except Exception as exc:
+    print(f"::error::gaffer-reject-forks: unreadable event payload ({exc}); refusing job.", file=sys.stderr)
+    sys.exit(1)
+
+if not isinstance(event, dict):
+    print("::error::gaffer-reject-forks: event payload is not a JSON object; refusing job.", file=sys.stderr)
+    sys.exit(1)
+
+expected = repo.lower()
+
+
+def fail(reason):
+    print(f"::error::gaffer-reject-forks: {reason}", file=sys.stderr)
+    sys.exit(1)
+
+
+pr = event.get("pull_request")
+if isinstance(pr, dict) or event_name in (
+    "pull_request",
+    "pull_request_target",
+    "pull_request_review",
+    "pull_request_review_comment",
+):
+    head_repo = ((pr or {}).get("head") or {}).get("repo")
+    head_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+    if not isinstance(head_name, str) or head_name.lower() != expected:
+        fail(f"refusing fork {event_name or 'pull_request'} from {head_name!r} on self-hosted runner for {repo}")
+
+wf_run = event.get("workflow_run")
+if isinstance(wf_run, dict) or event_name == "workflow_run":
+    head_repo = (wf_run or {}).get("head_repository")
+    head_name = head_repo.get("full_name") if isinstance(head_repo, dict) else None
+    if not isinstance(head_name, str) or head_name.lower() != expected:
+        fail(f"refusing fork workflow_run from {head_name!r} on self-hosted runner for {repo}")
+
+top_head = event.get("head_repository")
+if isinstance(top_head, dict):
+    head_name = top_head.get("full_name")
+    if not isinstance(head_name, str) or head_name.lower() != expected:
+        fail(f"refusing fork event ({event_name}) from {head_name!r} on self-hosted runner for {repo}")
+
+top_repo = event.get("repository")
+if isinstance(top_repo, dict):
+    top_name = top_repo.get("full_name")
+    if not isinstance(top_name, str) or top_name.lower() != expected:
+        fail(f"repository mismatch ({top_name!r} != {repo!r})")
+PY

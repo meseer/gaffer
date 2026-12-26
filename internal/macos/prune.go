@@ -2,9 +2,11 @@ package macos
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -14,8 +16,9 @@ import (
 )
 
 const (
-	PruneDaemonLabel = "gaffer.prune"
-	PruneScriptPath  = "/usr/local/libexec/gaffer-ci-prune.sh"
+	PruneDaemonLabel     = "gaffer.prune"
+	PruneScriptPath      = "/usr/local/libexec/gaffer-ci-prune.sh"
+	PruneSkippedExitCode = 75 // EX_TEMPFAIL: returned when Runner.Worker is active
 )
 
 // PruneScheduleOptions controls installing or removing the daily 04:30 LaunchDaemon prune job.
@@ -46,6 +49,52 @@ func (m Manager) PruneScheduleStatus(ctx context.Context) (bool, bool) {
 	}
 	_, err := m.Exec.Output(ctx, "launchctl", "print", "system/"+PruneDaemonLabel)
 	return true, err == nil
+}
+
+// PruneScriptCurrent compares the installed world-readable prune script against
+// the current embedded template without requiring sudo.
+func (m Manager) PruneScriptCurrent(ctx context.Context, ciUser string, diagDays int) (bool, error) {
+	if ciUser == "" {
+		ciUser = DefaultCIUser
+	}
+	if diagDays <= 0 {
+		diagDays = 14
+	}
+	ciHome, err := m.HomeDir(ctx, ciUser)
+	if err != nil {
+		return false, err
+	}
+	want, err := templates.Render("prune.sh.tmpl", templates.PruneScriptData{
+		HomeDir:  ciHome,
+		DiagDays: diagDays,
+	})
+	if err != nil {
+		return false, err
+	}
+	got, err := os.ReadFile(m.pruneScriptDest())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return string(got) == want, nil
+}
+
+type exitCoder interface {
+	ExitCode() int
+}
+
+func isPruneSkipped(err error) bool {
+	if err == nil {
+		return false
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == PruneSkippedExitCode {
+		return true
+	}
+	var ec exitCoder
+	return errors.As(err, &ec) && ec.ExitCode() == PruneSkippedExitCode
 }
 
 // Prune runs the generic multi-runner disk prune script immediately (or prints what would go with --dry-run).
@@ -85,8 +134,13 @@ func (m Manager) Prune(ctx context.Context, opts PruneOptions) error {
 		); err != nil {
 			return err
 		}
-		return m.sudoRun(ctx, executil.RunOptions{Stdin: strings.NewReader(script), Stdout: out, Stderr: out},
+		err := m.sudoRun(ctx, executil.RunOptions{Stdin: strings.NewReader(script), Stdout: out, Stderr: out},
 			"-u", ciUser, "env", "HOME="+ciHome, "CI_HOME="+ciHome, "/bin/bash", "-s", "--", "--dry-run")
+		if isPruneSkipped(err) {
+			fmt.Fprintf(out, "%s Prune preview skipped: a CI job is currently running (re-run once idle)\n", st.Yellow("!"))
+			return nil
+		}
+		return err
 	}
 
 	if err := m.authorizeSudo(ctx, out,
@@ -97,9 +151,13 @@ func (m Manager) Prune(ctx context.Context, opts PruneOptions) error {
 	}
 	if err := m.sudoRun(ctx, executil.RunOptions{Stdin: strings.NewReader(script), Stdout: out, Stderr: out},
 		"-u", ciUser, "env", "HOME="+ciHome, "CI_HOME="+ciHome, "/bin/bash", "-s"); err != nil {
+		if isPruneSkipped(err) {
+			fmt.Fprintf(out, "%s Prune skipped: a CI job is currently running (re-run once idle)\n", st.Yellow("!"))
+			return nil
+		}
 		return err
 	}
-	fmt.Fprintf(out, "%s Pruned runner caches and logs (>%dd) under %s (log: %s/.cache/gaffer/prune.log)\n", st.Green("✓"), days, ciHome, ciHome)
+	fmt.Fprintf(out, "%s Pruned runner caches and logs (>%dd) under %s\n", st.Green("✓"), days, ciHome)
 	return nil
 }
 

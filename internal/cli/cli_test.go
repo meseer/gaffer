@@ -183,10 +183,10 @@ func TestOnboardDryRunMakesNoFileChanges(t *testing.T) {
 	fx := stubExec{
 		outputs: map[string]string{
 			"git -C " + dir + " remote get-url origin": "https://github.com/meseer/fistful-api.git",
-			"gh auth status":                           "Logged in",
-			"id ci":                                    "uid=502(ci)",
-			"df -h /":                                  "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
-			"gh api repos/meseer/fistful-api":          `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"gh auth status":                  "Logged in",
+			"id ci":                           "uid=502(ci)",
+			"df -h /":                         "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+			"gh api repos/meseer/fistful-api": `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
 			"gh api repos/actions/runner/releases/latest": `{"tag_name":"v2.323.0","assets":[` +
 				`{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r-arm64.tar.gz","digest":"sha256:` + strings.Repeat("b", 64) + `"},` +
 				`{"name":"actions-runner-osx-x64-2.323.0.tar.gz","browser_download_url":"https://example.test/r-x64.tar.gz","digest":"sha256:` + strings.Repeat("c", 64) + `"}` +
@@ -217,13 +217,13 @@ func TestDoctorFailsOnOfflineRunnerAndBadGafferYML(t *testing.T) {
 	}
 	fx := stubExec{
 		outputs: map[string]string{
-			"gh auth status":                                              "Logged in",
-			"id ci":                                                       "uid=502(ci)",
-			"df -h /":                                                     "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
-			"gh api repos/meseer/fistful-api":                             `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
-			"gh api repos/meseer/fistful-api/actions/runners":             `{"runners":[{"id":1,"name":"fistful-api-ci","status":"offline","labels":[{"name":"self-hosted"},{"name":"fistful-api-ci"}]}]}`,
+			"gh auth status":                  "Logged in",
+			"id ci":                           "uid=502(ci)",
+			"df -h /":                         "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+			"gh api repos/meseer/fistful-api": `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"gh api repos/meseer/fistful-api/actions/runners":              `{"runners":[{"id":1,"name":"fistful-api-ci","status":"offline","labels":[{"name":"self-hosted"},{"name":"fistful-api-ci"}]}]}`,
 			"gh variable list --repo meseer/fistful-api --json name,value": `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"fistful-api-ci\"]"}]`,
-			"gh secret list --repo meseer/fistful-api --json name":        `[]`,
+			"gh secret list --repo meseer/fistful-api --json name":         `[]`,
 		},
 		errs: map[string]error{
 			"git -C " + dir + " remote get-url origin": fmt.Errorf("no git"),

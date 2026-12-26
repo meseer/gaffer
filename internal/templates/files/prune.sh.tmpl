@@ -2,7 +2,8 @@
 # Keeps the CI runner user's home lean: removes spent runner versions, old logs,
 # and oversized tool caches once a day. Never deletes active job workspaces.
 #
-#   gaffer-ci-prune.sh             delete, and append what went to prune.log
+#   gaffer-ci-prune.sh             delete and report to stdout
+#   gaffer-ci-prune.sh --log       delete and append output to prune.log (used by LaunchDaemon)
 #   gaffer-ci-prune.sh --dry-run   print what would go, delete nothing
 set -u
 
@@ -14,9 +15,15 @@ NPX_DAYS="${NPX_DAYS:-30}"
 CAP_MB="${CAP_MB:-1024}"
 
 dry_run=0
-[ "${1:-}" = "--dry-run" ] && dry_run=1
+use_log=0
+for arg in "$@"; do
+    case "$arg" in
+        --dry-run) dry_run=1 ;;
+        --log)     use_log=1 ;;
+    esac
+done
 
-if [ "$dry_run" = 0 ]; then
+if [ "$dry_run" = 0 ] && [ "$use_log" = 1 ]; then
     mkdir -p "$LOG_DIR"
     if [ -f "$LOG" ]; then
         tail -n 1000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
@@ -42,10 +49,14 @@ remove() { # path, why
 # Older than a day, so nothing a self-update or recent job is writing right now.
 settled() { [ -n "$(find "$1" -maxdepth 0 -mtime +1 2>/dev/null)" ]; }
 
-# Never race a running CI job.
+# Never race a running CI job (exit 75 / EX_TEMPFAIL so callers know prune was skipped).
 if pgrep -qx Runner.Worker; then
-    say "a job is running; trying again tomorrow"
-    exit 0
+    if [ "$use_log" = 1 ]; then
+        say "a job is running; skipping until the next scheduled run"
+    else
+        say "a job is running; skipping prune (re-run once idle)"
+    fi
+    exit 75
 fi
 
 # Collect all gaffer runners ($CI_HOME/runners/*) plus legacy $CI_HOME/actions-runner if present.

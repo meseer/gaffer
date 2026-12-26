@@ -108,10 +108,11 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	if !*noPlugins {
 		if confirm("3. Install zero-token runner status plugins (Claude Code / Antigravity)?", true) {
 			if err := plugins.Install(plugins.Options{
-				HomeDir: a.HomeDir,
-				DryRun:  *dryRun,
-				Out:     a.Out,
-				Exec:    a.Exec,
+				HomeDir:   a.HomeDir,
+				Automatic: true,
+				DryRun:    *dryRun,
+				Out:       a.Out,
+				Exec:      a.Exec,
 			}); err != nil {
 				fmt.Fprintf(a.Out, "%s Status plugins skipped: %v\n", st.Yellow("!"), err)
 			}

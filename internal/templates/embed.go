@@ -17,12 +17,13 @@ type WorkflowData struct {
 
 // LaunchDaemonData configures a macOS LaunchDaemon plist for a headless runner.
 type LaunchDaemonData struct {
-	Repo       string
-	RunnerName string
-	Label      string
-	UserName   string
-	HomeDir    string
-	WorkingDir string
+	Repo           string
+	RunnerName     string
+	Label          string
+	UserName       string
+	HomeDir        string
+	WorkingDir     string
+	HookJobStarted string // optional ACTIONS_RUNNER_HOOK_JOB_STARTED path (set for public repos)
 }
 
 // PruneScriptData configures the daily multi-runner disk prune script.

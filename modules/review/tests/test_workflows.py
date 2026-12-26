@@ -77,7 +77,7 @@ class WorkflowContracts(unittest.TestCase):
         sys.path.insert(0, os.path.join(ROOT, "modules"))
         from gaffer_yml import parse_gaffer_yml
         cfg = parse_gaffer_yml(read(".github/gaffer.yml"))
-        self.assertEqual(cfg["review"]["backends"], ["antigravity", "claude"])
+        self.assertEqual(cfg["review"]["backends"], ["claude"])
 
     def test_runner_docs_use_runsvc_and_launchdaemon_env(self):
         """F3: Headless macOS runner docs must use runsvc.sh, copy .path after config.sh, and set HOME/ACTIONS_RUNNER_SVC."""

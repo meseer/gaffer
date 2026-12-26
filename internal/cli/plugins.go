@@ -20,6 +20,7 @@ func (a *App) runPlugins(_ context.Context, args []string) error {
 		fs.SetOutput(a.Err)
 		onlyClaude := fs.Bool("claude", false, "Install only the Claude Code status plugin")
 		onlyAgy := fs.Bool("agy", false, "Install only the Antigravity status plugin")
+		replaceLegacy := fs.Bool("replace-legacy", false, "Replace legacy tools/ci-runner/mod even without ~/.config/gaffer/runners.json")
 		dryRun := fs.Bool("dry-run", false, "Preview plugin installation without changing files")
 		if err := parseFlagsAnyOrder(fs, args[1:]); err != nil {
 			return err
@@ -28,12 +29,13 @@ func (a *App) runPlugins(_ context.Context, args []string) error {
 			*onlyClaude, *onlyAgy = false, false
 		}
 		return plugins.Install(plugins.Options{
-			HomeDir:    a.HomeDir,
-			OnlyClaude: *onlyClaude,
-			OnlyAgy:    *onlyAgy,
-			DryRun:     *dryRun,
-			Out:        a.Out,
-			Exec:       a.Exec,
+			HomeDir:       a.HomeDir,
+			OnlyClaude:    *onlyClaude,
+			OnlyAgy:       *onlyAgy,
+			ReplaceLegacy: *replaceLegacy,
+			DryRun:        *dryRun,
+			Out:           a.Out,
+			Exec:          a.Exec,
 		})
 
 	case "uninstall", "remove":
