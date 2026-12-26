@@ -393,11 +393,16 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo s
 		if allowAuthPrompt && isInteractiveReader(a.In) {
 			fmt.Fprintf(a.Out, "%s Dependabot auto-merge credentials are not configured yet on %s.\n", st.Yellow("!"), repo)
 			fmt.Fprintf(a.Out, "Configure 1-click per-repo Dependabot merge App now? [Y/n] ")
-			line, _ := bufio.NewReader(a.In).ReadString('\n')
-			ans := strings.TrimSpace(strings.ToLower(line))
-			if ans == "" || ans == "y" || ans == "yes" {
-				if err := a.runAuthDependabot(ctx, []string{"--dir", dir, repo}); err != nil {
-					return err
+			line, readErr := bufio.NewReader(a.In).ReadString('\n')
+			// F2: EOF (e.g. stdin=/dev/null or Ctrl-D) must default to No, never Yes.
+			if readErr != nil && line == "" {
+				fmt.Fprintf(a.Out, "\n%s Skipped — run when ready: gaffer auth dependabot %s\n", st.Dim("->"), repo)
+			} else {
+				ans := strings.TrimSpace(strings.ToLower(line))
+				if ans == "" || ans == "y" || ans == "yes" {
+					if err := a.runAuthDependabot(ctx, []string{"--dir", dir, repo}); err != nil {
+						return err
+					}
 				}
 			}
 		} else {

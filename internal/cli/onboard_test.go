@@ -95,7 +95,7 @@ func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t 
 	}
 	// Already-online runner and already-installed plugins skipped without prompting.
 	gotOut := out.String()
-	if !strings.Contains(gotOut, "Self-hosted runner already online") {
+	if !strings.Contains(gotOut, "Self-hosted review runner already online") {
 		t.Errorf("expected online runner skip message:\n%s", gotOut)
 	}
 	if !strings.Contains(gotOut, "TUI runner status plugins already installed") {
@@ -133,5 +133,100 @@ func TestOnboardSkipsRunnerPromptOnPublicRepoAndRejectsInvalidModules(t *testing
 	}
 	if !strings.Contains(out.String(), "Public repository: skipping self-hosted runner") {
 		t.Errorf("expected public repo runner skip notice:\n%s", out.String())
+	}
+}
+
+func TestOnboardYesSkipsBrowserAppLinuxRunnerNotSkippedAndWarnsUnmirroredClaude(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+	fx := &authStubExec{
+		lookups: map[string]error{"claude": os.ErrNotExist},
+		outputs: map[string]string{
+			"git -C " + dir + " remote get-url origin":                               "https://github.com/meseer/demo.git\n",
+			"gh auth status":                                                         "Logged in\n",
+			"id ci":                                                                  "uid=502(ci)\n",
+			"df -h /":                                                                "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+			"gh api repos/meseer/demo":                                               `{"id":10,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":20,"type":"User"}}`,
+			// F3: Linux-only online runner does NOT match default macOS ARM64 review labels.
+			"gh api repos/meseer/demo/actions/runners":                               `{"runners":[{"id":1,"name":"linux-build","status":"online","labels":[{"name":"self-hosted"},{"name":"Linux"},{"name":"X64"}]}]}`,
+			"gh variable list --repo meseer/demo --json name,value":                  `[]`,
+			"gh api repos/meseer/demo/labels --paginate --jq .[].name":               "dependencies\n",
+			// F4: CLAUDE_CODE_OAUTH_TOKEN in Actions only, missing in Dependabot secrets.
+			"gh secret list --repo meseer/demo --json name":                          `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+			"gh secret list --app dependabot --repo meseer/demo --json name":         `[]`,
+		},
+	}
+
+	var browserCalled bool
+	var out, errBuf bytes.Buffer
+	app := &App{
+		Version:          "test",
+		HomeDir:          home,
+		LaunchDaemonsDir: t.TempDir(),
+		Exec:             fx,
+		In:               strings.NewReader(""),
+		Out:              &out,
+		Err:              &errBuf,
+		CreateAppFunc: func(_ context.Context, _ ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			browserCalled = true
+			return ghapp.AppCredentials{}, nil
+		},
+	}
+
+	// Run --yes --skip-runner (so runner add isn't invoked on test machine) and verify F1 + F4.
+	if err := app.Run(context.Background(), []string{"onboard", "--dir", dir, "--yes", "--skip-runner", "--no-plugins"}); err != nil {
+		t.Fatalf("onboard --yes failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+	}
+	if browserCalled {
+		t.Fatalf("F1: onboard --yes must never launch interactive browser App creation")
+	}
+	got := out.String()
+	if !strings.Contains(got, "run interactively: gaffer auth dependabot meseer/demo") {
+		t.Errorf("F1: expected unattended dependabot hint:\n%s", got)
+	}
+	if !strings.Contains(got, "gaffer auth claude --dependabot meseer/demo") {
+		t.Errorf("F4: expected warning for unmirrored CLAUDE_CODE_OAUTH_TOKEN:\n%s", got)
+	}
+
+	// F3: verify Linux-only runner does NOT suppress runner setup (tested via --dry-run without --skip-runner).
+	out.Reset()
+	fx.outputs["gh api repos/actions/runner/releases/latest"] = `{"tag_name":"v2.323.0","assets":[` +
+		`{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"},` +
+		`{"name":"actions-runner-osx-x64-2.323.0.tar.gz","browser_download_url":"https://example.test/x.tar.gz","digest":"sha256:` + strings.Repeat("b", 64) + `"}` +
+		`]}`
+	if err := app.Run(context.Background(), []string{"onboard", "--dir", dir, "--yes", "--dry-run", "--no-plugins"}); err != nil {
+		t.Fatalf("onboard dry-run with Linux runner failed: %v\nOut:\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "Self-hosted review runner already online") {
+		t.Fatalf("F3: Linux build runner must NOT satisfy macOS ARM64 review runner check:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "[dry-run] LaunchDaemon:") {
+		t.Fatalf("F3: expected Mac runner registration dry-run when only a Linux runner exists:\n%s", out.String())
+	}
+
+	// F2: verify enable dependabot with /dev/null stdin treats EOF as No and never launches browser.
+	devNull, err := os.Open(os.DevNull)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer devNull.Close()
+	out.Reset()
+	appEOF := &App{
+		Version: "test",
+		HomeDir: home,
+		Exec:    fx,
+		In:      devNull,
+		Out:     &out,
+		Err:     &errBuf,
+		CreateAppFunc: func(_ context.Context, _ ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			t.Fatalf("F2: /dev/null EOF must NEVER launch browser App creation")
+			return ghapp.AppCredentials{}, nil
+		},
+	}
+	if err := appEOF.Run(context.Background(), []string{"enable", "dependabot", "--dir", dir}); err != nil {
+		t.Fatalf("F2: enable dependabot with /dev/null stdin failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "gaffer auth dependabot meseer/demo") {
+		t.Errorf("F2: expected dependabot hint on /dev/null EOF, got:\n%s", out.String())
 	}
 }

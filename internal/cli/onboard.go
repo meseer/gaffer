@@ -179,7 +179,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 	}
 
-	// Step 2: Self-hosted macOS LaunchDaemon runner (auto-skipped on public repos or if already online).
+	// Step 2: Self-hosted macOS LaunchDaemon runner (auto-skipped on public repos or if a review-compatible runner is already online).
 	runnerAvailable := false
 	if !*skipRunner {
 		if isPublic {
@@ -188,16 +188,26 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			alreadyOnline := false
 			var existingNames []string
 			if runners, rErr := client.Runners(ctx, repo); rErr == nil {
-				for _, r := range runners {
-					if r.Status == "online" {
-						alreadyOnline = true
-						existingNames = append(existingNames, r.Name)
+				// F3: only consider a runner ready for reviews if it matches REVIEW_RUNNER (when set)
+				// or the default macOS ARM64 review labels (when unset).
+				wantSpec := `["self-hosted","macOS","ARM64"]`
+				if vars, vErr := client.Variables(ctx, repo); vErr == nil {
+					if v := strings.TrimSpace(vars["REVIEW_RUNNER"]); v != "" {
+						wantSpec = v
+					}
+				}
+				if checkReviewRunnerMatch("REVIEW_RUNNER", wantSpec, runners) == nil {
+					alreadyOnline = true
+					for _, r := range runners {
+						if r.Status == "online" {
+							existingNames = append(existingNames, r.Name)
+						}
 					}
 				}
 			}
 			if alreadyOnline {
 				runnerAvailable = true
-				fmt.Fprintf(a.Out, "%s 2. Self-hosted runner already online on %s (%s)\n\n",
+				fmt.Fprintf(a.Out, "%s 2. Self-hosted review runner already online on %s (%s)\n\n",
 					st.Green("✓"), repo, strings.Join(existingNames, ", "))
 			} else if confirm("2. Register headless macOS LaunchDaemon runner under "+*ciUser+"?", true) {
 				mgr := a.newManager()
@@ -297,6 +307,10 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 				(secrets[dependabotMergeSecretName] && depSecErr == nil && depSecrets[dependabotMergeSecretName])
 			if hasMergeCreds {
 				fmt.Fprintf(a.Out, "%s 4b. Dependabot auto-merge credentials already configured on %s\n\n", st.Green("✓"), repo)
+			} else if *yes && !*dryRun {
+				// F1: --yes is unattended; never block waiting for a browser click.
+				fmt.Fprintf(a.Out, "%s 4b. Dependabot auto-merge credentials not configured yet — run interactively: gaffer auth dependabot %s\n\n",
+					st.Yellow("!"), repo)
 			} else if confirm("4b. Configure 1-click per-repo Dependabot merge App for "+repo+" now?", true) {
 				depArgs := []string{"--dir", *dir}
 				if *dryRun {
@@ -304,7 +318,11 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 				}
 				depArgs = append(depArgs, repo)
 				if err := a.runAuthDependabot(ctx, depArgs); err != nil {
-					return err
+					if ctx.Err() != nil {
+						return err
+					}
+					fmt.Fprintf(a.Out, "%s Dependabot merge App setup did not complete (%v). Re-run later: gaffer auth dependabot %s\n",
+						st.Yellow("!"), err, repo)
 				}
 				fmt.Fprintln(a.Out)
 			}
@@ -331,6 +349,10 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 				}
 			}
 			fmt.Fprintln(a.Out)
+		} else if wantDependabotSecrets && depSecErr == nil && !depSecrets[claudeOAuthSecretName] {
+			// F4: warn when Actions has the token but Dependabot secrets does not.
+			fmt.Fprintf(a.Out, "%s 4c. %s is set for Actions only; mirror it so Dependabot PRs get Claude reviews: gaffer auth claude --dependabot %s\n\n",
+				st.Yellow("!"), claudeOAuthSecretName, repo)
 		} else {
 			fmt.Fprintf(a.Out, "%s 4c. %s is already configured on %s.\n\n", st.Green("✓"), claudeOAuthSecretName, repo)
 		}
