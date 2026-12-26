@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"flag"
@@ -40,6 +41,7 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 	withAgents := fs.Bool("with-agents-md", true, "Create AGENTS.md and CLAUDE.md if missing")
 	mergeOnly := fs.Bool("merge-only", false, "For dependabot: only create dependabot-merge.yml without generating .github/dependabot.yml")
 	localOnly := fs.Bool("local", false, "Write files into --dir without opening a GitHub PR")
+	noAuth := fs.Bool("no-auth", false, "Skip interactive credential setup prompts after enabling dependabot")
 	force := fs.Bool("force", false, "Overwrite existing files")
 	dryRun := fs.Bool("dry-run", false, "Print planned writes without modifying files")
 	fs.Usage = func() {
@@ -104,7 +106,9 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 			return err
 		}
 		if hasDependabot {
-			a.checkDependabotSecretsAfterEnable(ctx, *dir, repo, true)
+			if err := a.checkDependabotSecretsAfterEnable(ctx, *dir, repo, true, !*noAuth); err != nil {
+				return err
+			}
 		}
 		return nil
 	}
@@ -122,7 +126,9 @@ func (a *App) runEnable(ctx context.Context, args []string) error {
 			a.ensureDependabotLabels(ctx, client, *dir, targetRepo, !*mergeOnly, *dryRun)
 		}
 		if !*dryRun {
-			a.checkDependabotSecretsAfterEnable(ctx, *dir, targetRepo, false)
+			if err := a.checkDependabotSecretsAfterEnable(ctx, *dir, targetRepo, false, !*noAuth); err != nil {
+				return err
+			}
 		}
 	}
 	if !*dryRun && len(written) > 0 && repo != "" {
@@ -344,9 +350,18 @@ func (a *App) ensureDependabotLabels(ctx context.Context, client gh.Client, dir,
 	}
 }
 
+func isInteractiveReader(r io.Reader) bool {
+	f, ok := r.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
 // checkDependabotSecretsAfterEnable runs best-effort checks after `gaffer enable dependabot`
-// to remind the user about DEPENDABOT_MERGE_TOKEN / DEPENDABOT_APP_* and CLAUDE_CODE_OAUTH_TOKEN parity.
-func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo string, openedPR bool) {
+// to prompt for (or remind about) Dependabot auto-merge credentials and secret parity.
+func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo string, openedPR, allowAuthPrompt bool) error {
 	st := term.ForWriter(a.Out)
 	if !openedPR {
 		hasLocalCfg := false
@@ -366,22 +381,40 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo s
 		var err error
 		repo, err = client.DetectRepoFromGit(ctx, dir)
 		if err != nil || repo == "" {
-			return
+			return nil
 		}
 	}
 	actionsSecrets, errA := client.SecretNames(ctx, repo)
 	depSecrets, errD := client.DependabotSecretNames(ctx, repo)
 	if errA != nil || errD != nil {
-		return
+		return nil
 	}
 	if !hasDependabotMergeApp(actionsSecrets) && (!actionsSecrets[dependabotMergeSecretName] || !depSecrets[dependabotMergeSecretName]) {
-		fmt.Fprintf(a.Out, "%s Dependabot auto-merge credentials not configured yet — run: gaffer auth dependabot %s\n",
-			st.Yellow("!"), repo)
+		if allowAuthPrompt && isInteractiveReader(a.In) {
+			fmt.Fprintf(a.Out, "%s Dependabot auto-merge credentials are not configured yet on %s.\n", st.Yellow("!"), repo)
+			fmt.Fprintf(a.Out, "Configure 1-click per-repo Dependabot merge App now? [Y/n] ")
+			line, _ := bufio.NewReader(a.In).ReadString('\n')
+			ans := strings.TrimSpace(strings.ToLower(line))
+			if ans == "" || ans == "y" || ans == "yes" {
+				if err := a.runAuthDependabot(ctx, []string{"--dir", dir, repo}); err != nil {
+					return err
+				}
+			}
+		} else {
+			fmt.Fprintf(a.Out, "%s Dependabot auto-merge credentials not configured yet — run: gaffer auth dependabot %s\n",
+				st.Yellow("!"), repo)
+		}
 	}
 	if actionsSecrets[claudeOAuthSecretName] && !depSecrets[claudeOAuthSecretName] {
 		fmt.Fprintf(a.Out, "%s %s is set for Actions only; mirror it so Dependabot PRs get Claude reviews: gaffer auth claude --dependabot %s\n",
 			st.Yellow("!"), claudeOAuthSecretName, repo)
 	}
+	if actionsSecrets[gafferAppIDSecretName] && actionsSecrets[gafferAppKeySecretName] &&
+		(!depSecrets[gafferAppIDSecretName] || !depSecrets[gafferAppKeySecretName]) {
+		fmt.Fprintf(a.Out, "%s %s is set for Actions only; mirror it so Dependabot PRs post as gaffer[bot]: gaffer auth app --dependabot %s\n",
+			st.Yellow("!"), gafferAppIDSecretName, repo)
+	}
+	return nil
 }
 
 func (a *App) Enable(opts EnableOptions) error {

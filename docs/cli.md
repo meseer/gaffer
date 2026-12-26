@@ -28,12 +28,13 @@ go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 
 ### `gaffer onboard [owner/repo]`
 
-Guided single-command onboarding:
-1. Scaffolds thin `.github/workflows/review.yml`, `.github/workflows/review-retry.yml`, and `AGENTS.md` (optional `--with-config` for `.github/gaffer.yml`).
-2. Registers and bootstraps a headless macOS LaunchDaemon runner under `ci` (`gaffer runner add`).
-3. Checks `CLAUDE_CODE_OAUTH_TOKEN` presence on the repository and prints a `gaffer doctor` summary.
+Guided single-command interactive onboarding with sensible defaults and zero duplicate prompts:
+1. Lets you choose modules (`review`, `steward`, `dependabot` — all default Yes) and opens **one single PR** from a clean temporary worktree (leaving your checkout untouched), creating any missing GitHub labels (`dependencies`).
+2. Registers a headless macOS LaunchDaemon runner under `ci` (automatically skipped on public repos or if an online runner already exists).
+3. Installs zero-token Claude Code / Antigravity status plugins if not already installed.
+4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, checks `CLAUDE_CODE_OAUTH_TOKEN`, and runs `gaffer doctor`.
 
-Flags: `--dir`, `--ref v0` (or `v0.1.0-rc1`), `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
+Flags: `--dir`, `--ref v0`, `--modules review,steward,dependabot`, `--no-steward`, `--no-dependabot`, `--local`, `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
 
 ### `gaffer enable [flags] <module>[,<module>...]`
 
