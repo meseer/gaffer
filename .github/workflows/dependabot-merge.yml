@@ -1,0 +1,92 @@
+# Reusable Dependabot auto-merge workflow (docs/dependabot.md).
+#
+# Caller repos invoke this with a thin wrapper on workflow_run + schedule + workflow_dispatch:
+#   uses: meseer/gaffer/.github/workflows/dependabot-merge.yml@v0
+#   secrets:
+#     DEPENDABOT_MERGE_TOKEN: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}
+#
+# Security boundary:
+#   - Never checks out PR code; runs gaffer's pinned merge.py directly.
+#   - Reads PR state with read-only GITHUB_TOKEN.
+#   - Only the squash-merge itself uses MERGE_TOKEN (DEPENDABOT_MERGE_TOKEN PAT or
+#     least-privilege GAFFER_APP_* installation token with contents, pull-requests,
+#     and workflows write) pinned to headRefOid via --match-head-commit.
+
+name: Gaffer Dependabot Merge
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: JSON runner label; defaults to vars.DEPENDABOT_MERGE_RUNNER, vars.REVIEW_RUNNER, or "ubuntu-latest"
+        type: string
+        required: false
+        default: ''
+      base_branch:
+        description: Target base branch; defaults to the repository default branch
+        type: string
+        required: false
+        default: ''
+      status_context:
+        description: Required commit status context (default review; set empty to check all other checks only)
+        type: string
+        required: false
+        default: review
+      extra_rules:
+        description: Optional JSON array of extra bot-branch auto-merge rules
+        type: string
+        required: false
+        default: ''
+      dry_run:
+        description: Print verdicts without merging
+        type: boolean
+        required: false
+        default: false
+    secrets:
+      DEPENDABOT_MERGE_TOKEN:
+        description: Optional fine-grained PAT with Contents, Pull requests, and Workflows write (store in both Actions and Dependabot secrets)
+        required: false
+      GAFFER_APP_ID:
+        description: Optional GitHub App Client ID or App ID (alternative to DEPENDABOT_MERGE_TOKEN)
+        required: false
+      GAFFER_APP_PRIVATE_KEY:
+        description: Optional GitHub App private key PEM (alternative to DEPENDABOT_MERGE_TOKEN)
+        required: false
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  merge:
+    name: Merge ready PRs
+    runs-on: ${{ fromJSON(inputs.runner || vars.DEPENDABOT_MERGE_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Resolve merge token
+        id: merge_token
+        if: ${{ !inputs.dry_run }}
+        uses: meseer/gaffer/actions/github-token@v0
+        with:
+          app_id: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.GAFFER_APP_ID || '' }}
+          private_key: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.GAFFER_APP_PRIVATE_KEY || '' }}
+          fallback_token: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}
+          permission_contents: write
+          permission_pull_requests: write
+          permission_workflows: write
+
+      - name: Merge ready Dependabot PRs
+        uses: meseer/gaffer/actions/dependabot-merge@v0
+        env:
+          MERGE_TOKEN: ${{ steps.merge_token.outputs.token }}
+        with:
+          base_branch: ${{ inputs.base_branch || github.event.repository.default_branch || 'main' }}
+          status_context: ${{ inputs.status_context }}
+          extra_rules: ${{ inputs.extra_rules }}
+          dry_run: ${{ inputs.dry_run && 'true' || 'false' }}

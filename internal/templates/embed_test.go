@@ -47,6 +47,20 @@ func TestRenderWorkflowTemplates(t *testing.T) {
 	if !strings.Contains(steward, "LINEAR_STEWARD_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}") {
 		t.Fatalf("missing explicit LINEAR_STEWARD_CLIENT_ID in steward.yml:\n%s", steward)
 	}
+
+	dep, err := Render("dependabot-merge.yml.tmpl", WorkflowData{Ref: "v0"})
+	if err != nil {
+		t.Fatalf("render dependabot-merge.yml: %v", err)
+	}
+	if !strings.Contains(dep, "uses: meseer/gaffer/.github/workflows/dependabot-merge.yml@v0") {
+		t.Fatalf("missing pinned ref in dependabot-merge.yml:\n%s", dep)
+	}
+	if strings.Contains(dep, "secrets: inherit") {
+		t.Fatalf("dependabot-merge.yml must never use secrets: inherit")
+	}
+	if !strings.Contains(dep, "DEPENDABOT_MERGE_TOKEN: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}") {
+		t.Fatalf("missing explicit DEPENDABOT_MERGE_TOKEN in dependabot-merge.yml:\n%s", dep)
+	}
 }
 
 func TestRenderLaunchDaemonPlist(t *testing.T) {

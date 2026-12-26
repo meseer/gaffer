@@ -1,0 +1,37 @@
+# Auto-merges minor and patch Dependabot PRs once `review` and all CI checks are green.
+# Add your CI workflow names (e.g. CI, Backend, Android) to `workflow_run.workflows` below.
+# Provide either DEPENDABOT_MERGE_TOKEN (fine-grained PAT with Contents, Pull requests, and
+# Workflows write in both Actions and Dependabot secrets) or GAFFER_APP_ID + GAFFER_APP_PRIVATE_KEY.
+
+name: Dependabot merge
+
+on:
+  workflow_run:
+    workflows: [Review]
+    types: [completed]
+  schedule:
+    - cron: '41 */6 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: dependabot-merge
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  checks: read
+  statuses: read
+
+jobs:
+  merge:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      startsWith(github.event.workflow_run.head_branch, 'dependabot/') ||
+      github.event.workflow_run.name == 'Review'
+    uses: meseer/gaffer/.github/workflows/dependabot-merge.yml@{{.Ref}}
+    secrets:
+      DEPENDABOT_MERGE_TOKEN: ${{"{{"}} secrets.DEPENDABOT_MERGE_TOKEN {{"}}"}}
+      GAFFER_APP_ID: ${{"{{"}} secrets.GAFFER_APP_ID {{"}}"}}
+      GAFFER_APP_PRIVATE_KEY: ${{"{{"}} secrets.GAFFER_APP_PRIVATE_KEY {{"}}"}}

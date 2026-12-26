@@ -12,11 +12,12 @@ Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHu
 - **Homepage URL:** `https://github.com/meseer/gaffer`
 - **Webhook:** uncheck **Active** (not needed)
 - **Repository permissions:**
-  - **Contents:** Read-only
+  - **Contents:** Read-only *(or Read and write if you also use the App to auto-merge Dependabot PRs via `dependabot-merge.yml`)*
   - **Pull requests:** Read and write
   - **Issues:** Read and write
   - **Commit statuses:** Read and write
   - **Actions:** Read and write *(needed for `review-retry` to re-run rate-limited rounds)*
+  - **Workflows:** Read and write *(optional — needed only if you use the App with `dependabot-merge.yml` instead of `DEPENDABOT_MERGE_TOKEN`)*
 - **Where can this GitHub App be installed?** Only on this account
 - Optional: upload an avatar image, then click **Create GitHub App**.
 

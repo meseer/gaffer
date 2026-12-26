@@ -141,6 +141,18 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("GH_TOKEN:", step_block)
         self.assertIn("github.token", step_block)
 
+    def test_dependabot_merge_and_codeql_workflows_are_hardened(self):
+        """Dependabot merge uses read-only GITHUB_TOKEN, no PR checkout, and CodeQL pins SHA refs."""
+        dep = read(".github/workflows/dependabot-merge.yml")
+        self.assertNotIn("actions/checkout", dep)
+        self.assertNotIn("secrets: inherit", dep)
+        self.assertIn("permission_workflows: write", dep)
+        self.assertIn("actions/dependabot-merge@v0", dep)
+
+        codeql = read(".github/workflows/codeql.yml")
+        self.assertRegex(codeql, r"github/codeql-action/init@[0-9a-f]{40}")
+        self.assertRegex(codeql, r"github/codeql-action/analyze@[0-9a-f]{40}")
+
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):

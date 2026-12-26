@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Merge Dependabot's minor and patch PRs once review and all checks are green.
+
+Every open Dependabot PR is inspected on each run, so a missed workflow trigger is
+caught by the next run or scheduled sweep. A PR merges only when every condition holds:
+
+- Dependabot opened it (`app/dependabot`) and authored every commit on it (`dependabot[bot]`).
+  Once a person pushes a fix, that person merges it.
+- Every bump in the commit messages is a minor or patch version (0.x minor counts as
+  major, matching semver). Messages with no readable version pair are rejected.
+- The configured review status context (default `review`) is `SUCCESS`, and every other
+  status/check on the head commit completed green (`SUCCESS`, `SKIPPED`, or `NEUTRAL`).
+- GitHub reports the PR `MERGEABLE`, open, non-draft, and targeting `base_branch`.
+
+Optional `extra_rules` (JSON array via `EXTRA_RULES_JSON` or `--rules`) let repositories
+auto-merge specific bot-maintained PRs (e.g. seed-sync branches) under strict rules:
+exact branch match, every commit authored exclusively by `commit_author`, and changed
+files strictly a non-empty subset of `allowed_files`.
+
+Everything is read with `GH_TOKEN` (read-only `GITHUB_TOKEN`). Only `gh pr merge` uses
+`MERGE_TOKEN` (fine-grained PAT or GitHub App token with Contents, Pull requests, and
+Workflows write permissions), squash-merged with `--match-head-commit` so a push that
+lands mid-run is never merged unreviewed.
+
+Usage:
+    merge.py [--dry-run] [--base-branch main] [--status-context review] [--rules FILE] [PR ...]
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from typing import Any
+
+DEPENDABOT_PR = "app/dependabot"
+DEPENDABOT_COMMIT = "dependabot[bot]"
+GREEN = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL"})
+
+FIELDS = (
+    "number,title,state,isDraft,baseRefName,headRefName,author,headRefOid,mergeable,"
+    "commits,files,statusCheckRollup"
+)
+
+# "Bumps [x](url) from 1.2.1 to 1.2.2." and "Updates `x` from 5.0.2 to 6.4.1".
+VERSION_PAIR = re.compile(r"\bfrom (v?\d[\w.\-+]*?) to (v?\d[\w.\-+]*?)(?:\.?\s|\.?$)", re.M)
+
+
+def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any]]:
+    """Parse and strictly validate optional extra auto-merge rules JSON."""
+    text = raw.strip()
+    if not text:
+        return []
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid extra_rules JSON: {exc}") from exc
+    if not isinstance(parsed, list):
+        raise ValueError("extra_rules must be a JSON array")
+
+    rules: list[dict[str, Any]] = []
+    seen_branches: set[str] = set()
+    for idx, item in enumerate(parsed):
+        if not isinstance(item, dict):
+            raise ValueError(f"extra_rules[{idx}] must be an object")
+        branch = item.get("branch")
+        author = item.get("commit_author")
+        allowed = item.get("allowed_files")
+        body = item.get("body", "")
+        if not isinstance(branch, str) or not branch.strip():
+            raise ValueError(f"extra_rules[{idx}].branch must be a non-empty string")
+        branch = branch.strip()
+        if branch == base_branch:
+            raise ValueError(f"extra_rules[{idx}].branch cannot equal base branch {base_branch!r}")
+        if branch in seen_branches:
+            raise ValueError(f"duplicate extra_rules branch {branch!r}")
+        seen_branches.add(branch)
+        if not isinstance(author, str) or not author.strip():
+            raise ValueError(f"extra_rules[{idx}].commit_author must be a non-empty string")
+        if not isinstance(allowed, list) or not allowed or not all(isinstance(p, str) and p.strip() for p in allowed):
+            raise ValueError(f"extra_rules[{idx}].allowed_files must be a non-empty list of file paths")
+        if not isinstance(body, str):
+            raise ValueError(f"extra_rules[{idx}].body must be a string")
+        rules.append({
+            "branch": branch,
+            "commit_author": author.strip(),
+            "allowed_files": tuple(p.strip() for p in allowed),
+            "body": body.strip(),
+        })
+    return rules
+
+
+def major_line(version: str) -> tuple[int, ...] | None:
+    """Return the breaking-change version prefix: (major,) or (0, minor) for 0.x."""
+    parts = re.findall(r"\d+", version.split("-")[0].split("+")[0])
+    if not parts:
+        return None
+    major = int(parts[0])
+    if major == 0:
+        return (0, int(parts[1]) if len(parts) > 1 else 0)
+    return (major,)
+
+
+def bump_problem(messages: list[str]) -> str | None:
+    """Return why commit messages hold the PR for a human, or None if all minor/patch."""
+    text = "\n".join(messages)
+    if "update-type: version-update:semver-major" in text:
+        return "a major version bump"
+    pairs = VERSION_PAIR.findall(text)
+    if not pairs:
+        return "no version change it could read"
+    for old, new in pairs:
+        a, b = major_line(old), major_line(new)
+        if a is None or b is None:
+            return f"a version it could not read ({old} to {new})"
+        if a != b:
+            return f"a major version bump ({old} to {new})"
+    return None
+
+
+def check_problem(rollup: list[dict[str, Any]], status_context: str = "review") -> str | None:
+    """Return why checks on the head commit are not all green yet, or None."""
+    if status_context:
+        review = [
+            c for c in rollup
+            if c.get("__typename") == "StatusContext" and c.get("context") == status_context
+        ]
+        if not review:
+            return f"no {status_context} status yet"
+        for item in review:
+            if item.get("state") != "SUCCESS":
+                return f"{status_context} is {(item.get('state') or '?').lower()}"
+    elif not rollup:
+        return "no checks reported yet"
+
+    for c in rollup:
+        if c.get("__typename") == "StatusContext":
+            if c.get("state") != "SUCCESS":
+                return f"{c.get('context')} is {(c.get('state') or '?').lower()}"
+        else:
+            name = f"{c.get('workflowName') or '?'} / {c.get('name') or '?'}"
+            if c.get("status") != "COMPLETED":
+                return f"{name} has not finished"
+            if c.get("conclusion") not in GREEN:
+                return f"{name} is {(c.get('conclusion') or '?').lower()}"
+    return None
+
+
+def match_extra_rule(pr: dict[str, Any], extra_rules: list[dict[str, Any]]) -> dict[str, Any] | None:
+    head = pr.get("headRefName")
+    for rule in extra_rules:
+        if head == rule["branch"]:
+            return rule
+    return None
+
+
+def extra_rule_problem(pr: dict[str, Any], rule: dict[str, Any]) -> str | None:
+    """Verify every commit and changed file strictly matches the extra rule."""
+    commits = pr.get("commits") or []
+    if not commits:
+        return "it has no commits"
+    expected_author = rule["commit_author"]
+    for commit in commits:
+        authors = [a.get("login") for a in (commit.get("authors") or [])]
+        if authors != [expected_author]:
+            return f"commit {commit['oid'][:7]} is not authored exclusively by {expected_author}"
+    paths = sorted(f.get("path") for f in (pr.get("files") or []) if f.get("path"))
+    allowed = set(rule["allowed_files"])
+    others = [p for p in paths if p not in allowed]
+    if not paths or others:
+        return f"it changes {', '.join(others) or 'nothing'}, outside allowed files"
+    return None
+
+
+def verdict(
+    pr: dict[str, Any],
+    *,
+    base_branch: str = "main",
+    status_context: str = "review",
+    extra_rules: list[dict[str, Any]] | None = None,
+) -> str | None:
+    """Return why this PR waits, or None when it is ready to merge."""
+    if pr.get("state") != "OPEN":
+        return f"it is {(pr.get('state') or '?').lower()}"
+    rule = match_extra_rule(pr, extra_rules or [])
+    author_login = (pr.get("author") or {}).get("login")
+    if rule is None and author_login != DEPENDABOT_PR:
+        return "Dependabot did not open it"
+    if pr.get("isDraft"):
+        return "it is a draft"
+    if pr.get("baseRefName") != base_branch:
+        return f"it targets {pr.get('baseRefName')}"
+
+    commits = pr.get("commits") or []
+    if not commits:
+        return "it has no commits"
+
+    if rule is not None:
+        problem = extra_rule_problem(pr, rule)
+        if problem:
+            return problem
+    else:
+        for commit in commits:
+            authors = [a.get("login") for a in (commit.get("authors") or [])]
+            if authors != [DEPENDABOT_COMMIT]:
+                return f"commit {commit['oid'][:7]} is not Dependabot's"
+        problem = bump_problem([c.get("messageBody", "") for c in commits])
+        if problem:
+            return f"it holds {problem}"
+
+    problem = check_problem(pr.get("statusCheckRollup") or [], status_context=status_context)
+    if problem:
+        return problem
+    if pr.get("mergeable") != "MERGEABLE":
+        return f"GitHub reports it {(pr.get('mergeable') or 'unknown').lower()}"
+    return None
+
+
+def updates(messages: list[str]) -> list[str]:
+    """Extract `Updates/Bumps x from A to B` lines for the squash merge commit body."""
+    lines: list[str] = []
+    for text in messages:
+        for line in text.splitlines():
+            m = re.match(
+                r"(?:Updates|Bumps) \[?`?([^`\]]+)`?\]?(?:\([^)]*\))? from (\S+) to (\S+?)\.?$",
+                line,
+            )
+            if m and not m.group(1).startswith("the "):
+                lines.append(f"- {m.group(1)} {m.group(2)} to {m.group(3)}")
+    return list(dict.fromkeys(lines))
+
+
+def merge_body(pr: dict[str, Any], extra_rules: list[dict[str, Any]] | None = None) -> str:
+    rule = match_extra_rule(pr, extra_rules or [])
+    if rule is not None:
+        if rule.get("body"):
+            return rule["body"]
+        return (
+            f"Automated update from {rule['branch']}, merged by the Dependabot merge "
+            "workflow once review and every check were green."
+        )
+    bumps = updates([c.get("messageBody", "") for c in (pr.get("commits") or [])])
+    return "\n".join([
+        "Dependabot's update, merged by the Dependabot merge workflow once review and "
+        "every check were green: minor and patch versions only.",
+        "",
+        *bumps,
+    ]).rstrip()
+
+
+def gh(*args: str, token: str | None = None) -> str:
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    return subprocess.run(
+        ["gh", *args], check=True, capture_output=True, text=True, env=env
+    ).stdout
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Auto-merge green minor/patch Dependabot PRs.")
+    p.add_argument("--dry-run", action="store_true", help="Print verdicts without merging")
+    p.add_argument(
+        "--base-branch",
+        default=os.environ.get("BASE_BRANCH", "main") or "main",
+        help="Target base branch (default: main)",
+    )
+    p.add_argument(
+        "--status-context",
+        default=os.environ.get("STATUS_CONTEXT", "review"),
+        help="Required commit status context (default: review; pass '' to disable)",
+    )
+    p.add_argument(
+        "--rules",
+        default="",
+        help="Optional path to JSON file defining extra auto-merge rules",
+    )
+    p.add_argument("numbers", nargs="*", help="Specific PR numbers to inspect")
+    return p
+
+
+def main(argv: list[str]) -> int:
+    args = build_parser().parse_args(argv)
+    rules_raw = os.environ.get("EXTRA_RULES_JSON", "")
+    if args.rules:
+        with open(args.rules, encoding="utf-8") as f:
+            rules_raw = f.read()
+    try:
+        extra_rules = parse_extra_rules(rules_raw, base_branch=args.base_branch)
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        return 1
+
+    merge_token = os.environ.get("MERGE_TOKEN", "")
+    if not args.dry_run and not merge_token:
+        print(
+            "::error::MERGE_TOKEN is empty: configure DEPENDABOT_MERGE_TOKEN (in both "
+            "Actions and Dependabot secrets) or GAFFER_APP_ID + GAFFER_APP_PRIVATE_KEY "
+            "with Contents, Pull requests, and Workflows write permissions."
+        )
+        return 1
+
+    numbers = list(args.numbers)
+    if not numbers:
+        listed = json.loads(
+            gh("pr", "list", "--author", DEPENDABOT_PR, "--state", "open", "--json", "number", "--limit", "100")
+        )
+        seen: set[str] = set()
+        for item in listed:
+            n = str(item["number"])
+            if n not in seen:
+                seen.add(n)
+                numbers.append(n)
+        for rule in extra_rules:
+            extra_prs = json.loads(
+                gh(
+                    "pr",
+                    "list",
+                    "--head",
+                    rule["branch"],
+                    "--base",
+                    args.base_branch,
+                    "--state",
+                    "open",
+                    "--json",
+                    "number",
+                    "--limit",
+                    "10",
+                )
+            )
+            for item in extra_prs:
+                n = str(item["number"])
+                if n not in seen:
+                    seen.add(n)
+                    numbers.append(n)
+
+    failed = False
+    for number in numbers:
+        try:
+            pr = json.loads(gh("pr", "view", number, "--json", FIELDS))
+        except subprocess.CalledProcessError as exc:
+            print(f"::error::#{number} could not be read: {exc.stderr.strip()}")
+            failed = True
+            continue
+        reason = verdict(
+            pr,
+            base_branch=args.base_branch,
+            status_context=args.status_context,
+            extra_rules=extra_rules,
+        )
+        if reason:
+            print(f"#{pr['number']} waits: {reason}")
+            continue
+        if args.dry_run:
+            print(f"#{pr['number']} would merge")
+            continue
+        try:
+            gh(
+                "pr",
+                "merge",
+                number,
+                "--squash",
+                "--match-head-commit",
+                pr["headRefOid"],
+                "--subject",
+                f"{pr['title']} (#{pr['number']})",
+                "--body",
+                merge_body(pr, extra_rules=extra_rules),
+                token=merge_token,
+            )
+        except subprocess.CalledProcessError as exc:
+            print(f"::error::#{pr['number']} did not merge: {exc.stderr.strip()}")
+            failed = True
+            continue
+        print(f"#{pr['number']} merged")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

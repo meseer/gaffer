@@ -48,7 +48,7 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	app := &App{Version: "test", Exec: stubExec{}, In: strings.NewReader(""), Out: &out, Err: &errBuf}
 
-	if err := app.Run(context.Background(), []string{"enable", "review,steward", "--dir", dir, "--ref", "v0.1.0-rc1", "--with-config"}); err != nil {
+	if err := app.Run(context.Background(), []string{"enable", "review,steward,dependabot", "--dir", dir, "--ref", "v0.1.0-rc1", "--with-config"}); err != nil {
 		t.Fatalf("enable failed: %v", err)
 	}
 
@@ -56,6 +56,7 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 		".github/workflows/review.yml",
 		".github/workflows/review-retry.yml",
 		".github/workflows/steward.yml",
+		".github/workflows/dependabot-merge.yml",
 		".github/gaffer.yml",
 		"AGENTS.md",
 		"CLAUDE.md",
