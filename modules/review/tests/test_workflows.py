@@ -61,9 +61,23 @@ class WorkflowContracts(unittest.TestCase):
             self.assertRegex(text, r"(?m)^\s+reason:\s*$", rel)
 
     def test_local_review_jobs_guard_same_repo(self):
-        """Self-hosted Mac runner jobs must only run on same-repo PRs."""
+        """Self-hosted Mac runner jobs must only run on same-repo PRs (including claude/fallback_claude runs-on)."""
         text = read(".github/workflows/review.yml")
-        self.assertGreaterEqual(text.count("needs.context.outputs.same_repo == 'true'"), 3)
+        self.assertGreaterEqual(text.count("needs.context.outputs.same_repo == 'true'"), 5)
+        self.assertEqual(
+            text.count(
+                "needs.context.outputs.same_repo == 'true' && (inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER) || '\"ubuntu-latest\"'"
+            ),
+            2,
+        )
+
+    def test_repo_gaffer_yml_is_valid(self):
+        """gaffer's own .github/gaffer.yml parses cleanly under strict config validation."""
+        import sys
+        sys.path.insert(0, os.path.join(ROOT, "modules"))
+        from gaffer_yml import parse_gaffer_yml
+        cfg = parse_gaffer_yml(read(".github/gaffer.yml"))
+        self.assertEqual(cfg["review"]["backends"], ["claude"])
 
     def test_runner_docs_use_runsvc_and_launchdaemon_env(self):
         """F3: Headless macOS runner docs must use runsvc.sh, copy .path after config.sh, and set HOME/ACTIONS_RUNNER_SVC."""

@@ -12,6 +12,7 @@ import (
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/macos"
+	"github.com/meseer/gaffer/internal/plugins"
 	"github.com/meseer/gaffer/internal/term"
 )
 
@@ -99,6 +100,38 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		}
 	}
 
+	// 4b. Daily disk prune LaunchDaemon & TUI status plugins
+	if exists, loaded := mgr.PruneScheduleStatus(ctx); exists && loaded {
+		if current, err := mgr.PruneScriptCurrent(ctx, *ciUser, 14); err == nil && !current {
+			warn("daily disk prune", "installed script is out of date (run `gaffer runner prune --install` to update)")
+		} else {
+			check("daily disk prune", nil, "scheduled (04:30 daily)")
+		}
+	} else if exists {
+		warn("daily disk prune", "plist installed but daemon not loaded (run `gaffer runner prune --install`)")
+	} else {
+		warn("daily disk prune", "not installed (run `gaffer runner prune --install`)")
+	}
+	if rep, err := plugins.Status(plugins.Options{HomeDir: a.HomeDir, Exec: a.Exec}); err == nil {
+		var missing []string
+		var installed []string
+		if rep.ClaudeInstalled {
+			installed = append(installed, "claude")
+		} else if rep.ClaudeDetected {
+			missing = append(missing, "claude")
+		}
+		if rep.AgyInstalled {
+			installed = append(installed, "agy")
+		} else if rep.AgyDetected {
+			missing = append(missing, "agy")
+		}
+		if len(missing) > 0 {
+			warn("TUI status plugins", fmt.Sprintf("missing: %s (run `gaffer plugins install`)", strings.Join(missing, ", ")))
+		} else if len(installed) > 0 {
+			check("TUI status plugins", nil, strings.Join(installed, ", "))
+		}
+	}
+
 	// 5. Local .github/gaffer.yml validation (if present)
 	cfgPath := filepath.Join(*dir, ".github", "gaffer.yml")
 	if raw, err := os.ReadFile(cfgPath); err == nil {
@@ -146,7 +179,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 
 		if vars, err := client.Variables(ctx, repo); err == nil {
 			if v, exists := vars["REVIEW_RUNNER"]; exists {
-				if err := checkReviewRunnerMatch(v, repoRunners); err != nil {
+				if err := checkReviewRunnerMatch("REVIEW_RUNNER", v, repoRunners); err != nil {
 					check("REVIEW_RUNNER var", err, "")
 				} else {
 					check("REVIEW_RUNNER var", nil, v)
@@ -171,7 +204,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 	return nil
 }
 
-func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
+func checkReviewRunnerMatch(varName, raw string, runners []gh.RunnerInfo) error {
 	var single string
 	if err := json.Unmarshal([]byte(raw), &single); err == nil {
 		// GitHub-hosted label like "ubuntu-latest" needs no self-hosted match.
@@ -181,10 +214,10 @@ func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
 	}
 	var wantLabels []string
 	if err := json.Unmarshal([]byte(raw), &wantLabels); err != nil {
-		return fmt.Errorf("invalid JSON in REVIEW_RUNNER (%q): %w", raw, err)
+		return fmt.Errorf("invalid JSON in %s (%q): %w", varName, raw, err)
 	}
 	if len(wantLabels) == 0 {
-		return fmt.Errorf("REVIEW_RUNNER is empty")
+		return fmt.Errorf("%s is empty", varName)
 	}
 	needsSelfHosted := false
 	for _, l := range wantLabels {
@@ -215,7 +248,7 @@ func checkReviewRunnerMatch(raw string, runners []gh.RunnerInfo) error {
 			return nil
 		}
 	}
-	return fmt.Errorf("no online runner matches REVIEW_RUNNER=%s", raw)
+	return fmt.Errorf("no online runner matches %s=%s", varName, raw)
 }
 
 var (

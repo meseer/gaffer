@@ -25,6 +25,20 @@ type LaunchDaemonData struct {
 	WorkingDir string
 }
 
+// PruneScriptData configures the daily multi-runner disk prune script.
+type PruneScriptData struct {
+	HomeDir  string
+	DiagDays int
+}
+
+// PruneDaemonData configures the daily 04:30 LaunchDaemon plist for gaffer.prune.
+type PruneDaemonData struct {
+	Label      string
+	ScriptPath string
+	UserName   string
+	HomeDir    string
+}
+
 func Render(name string, data any) (string, error) {
 	raw, err := fs.ReadFile("files/" + name)
 	if err != nil {

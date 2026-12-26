@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Managed by gaffer: runs gaffer-ci-prune.sh once a day at 04:30 as {{.UserName}}. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{{.Label}}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>{{.ScriptPath}}</string>
+    <string>--log</string>
+  </array>
+  <key>UserName</key><string>{{.UserName}}</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key><string>{{.HomeDir}}</string>
+    <key>CI_HOME</key><string>{{.HomeDir}}</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key><integer>4</integer>
+    <key>Minute</key><integer>30</integer>
+  </dict>
+  <key>LowPriorityIO</key><true/>
+  <key>Nice</key><integer>10</integer>
+</dict>
+</plist>

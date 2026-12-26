@@ -79,7 +79,7 @@ func (f *fakeExec) Run(_ context.Context, opts executil.RunOptions, name string,
 	return nil
 }
 
-func TestAddRefusesPublicRepoWithoutFlag(t *testing.T) {
+func TestAddRefusesPublicRepo(t *testing.T) {
 	fx := &fakeExec{
 		outputs: map[string]string{
 			"gh api repos/meseer/monarch-uploader": `{"full_name":"meseer/monarch-uploader","private":false,"default_branch":"main"}`,
@@ -90,8 +90,8 @@ func TestAddRefusesPublicRepoWithoutFlag(t *testing.T) {
 		Repo: "meseer/monarch-uploader",
 		Out:  &bytes.Buffer{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "--allow-public") {
-		t.Fatalf("expected --allow-public refusal error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "refusing to attach a self-hosted runner to public repo") {
+		t.Fatalf("expected public repo refusal error, got: %v", err)
 	}
 }
 
@@ -118,20 +118,22 @@ func TestAddCommandOrderingAndSHA256(t *testing.T) {
 	cachedPath := "/Users/ci/.cache/actions-runner/actions-runner-osx-arm64-2.323.0.tar.gz"
 	fx := &fakeExec{
 		outputs: map[string]string{
-			"gh api repos/meseer/fistful-api":                                                             `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
-			"id ci":                                                                                       "uid=502(ci)",
-			"gh api repos/actions/runner/releases/latest":                                                 releaseJSON,
+			"gh api repos/meseer/fistful-api": `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id ci":                           "uid=502(ci)",
+			"gh api repos/actions/runner/releases/latest":                                                  releaseJSON,
 			"gh api --method POST repos/meseer/fistful-api/actions/runners/registration-token --jq .token": "REG_TOK_123\n",
-			"gh api repos/meseer/fistful-api/actions/runners":                                             `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
+			"gh api repos/meseer/fistful-api/actions/runners":                                              `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
 		},
 		errs: map[string]error{
 			"sudo -u ci test -f /Users/ci/runners/fistful-api/.runner": fmt.Errorf("not configured"),
 			"sudo -u ci test -f " + cachedPath:                         fmt.Errorf("not cached"),
 			"launchctl print system/gaffer.runner.fistful-api":         fmt.Errorf("not loaded"),
+			"launchctl print system/gaffer.prune":                      fmt.Errorf("not loaded"),
 		},
 	}
 
-	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: t.TempDir(), Arch: "arm64"}
+	daemonsDir := t.TempDir()
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: daemonsDir, Arch: "arm64"}
 	var out bytes.Buffer
 	if err := mgr.Add(context.Background(), AddOptions{
 		Repo:          "meseer/fistful-api",
@@ -153,7 +155,7 @@ func TestAddCommandOrderingAndSHA256(t *testing.T) {
 			idxCopyPath = i
 		case strings.Contains(cmd, "cp /Users/ci/runners/fistful-api/bin/runsvc.sh /Users/ci/runners/fistful-api/runsvc.sh"):
 			idxCopyRunsvc = i
-		case strings.Contains(cmd, "launchctl bootstrap system"):
+		case strings.Contains(cmd, "launchctl bootstrap system "+filepath.Join(daemonsDir, "gaffer.runner.fistful-api.plist")):
 			idxBootstrap = i
 		case cmd == "gh api repos/meseer/fistful-api/actions/runners":
 			idxPoll = i
@@ -187,33 +189,50 @@ func TestAddCommandOrderingAndSHA256(t *testing.T) {
 	if !strings.Contains(out.String(), "sudo is required to install and start the headless LaunchDaemon runner") {
 		t.Errorf("expected upfront sudo explanation in output:\n%s", out.String())
 	}
+	// Verify daily disk prune LaunchDaemon was auto-installed too.
+	pruneBootstrapped := false
+	for _, cmd := range fx.runs {
+		if strings.Contains(cmd, "launchctl bootstrap system "+filepath.Join(daemonsDir, "gaffer.prune.plist")) {
+			pruneBootstrapped = true
+		}
+	}
+	if !pruneBootstrapped {
+		t.Errorf("expected daily disk prune LaunchDaemon to be auto-installed during Add; runs:\n%s", strings.Join(fx.runs, "\n"))
+	}
 }
 
 func TestAddCustomCIUserUsesDynamicHomeForSourceRunnerAndFallbackPath(t *testing.T) {
 	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
 	fx := &fakeExec{
 		outputs: map[string]string{
-			"gh api repos/meseer/fistful-api":                  `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
-			"id runnerbot":                                     "uid=505(runnerbot)",
-			"dscl . -read /Users/runnerbot NFSHomeDirectory":   "NFSHomeDirectory: /Users/runnerbot\n",
-			"gh api repos/actions/runner/releases/latest":      releaseJSON,
-			"gh api repos/meseer/fistful-api/actions/runners":  `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
+			"gh api repos/meseer/fistful-api":                 `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id runnerbot":                                    "uid=505(runnerbot)",
+			"dscl . -read /Users/runnerbot NFSHomeDirectory":  "NFSHomeDirectory: /Users/runnerbot\n",
+			"gh api repos/actions/runner/releases/latest":     releaseJSON,
+			"gh api repos/meseer/fistful-api/actions/runners": `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
 		},
 		errs: map[string]error{
 			"sudo -u runnerbot test -f /Users/runnerbot/actions-runner/.path": fmt.Errorf("missing"),
 			"sudo -u runnerbot test -f /Users/runnerbot/actions-runner/.env":  fmt.Errorf("missing"),
 			"launchctl print system/gaffer.runner.fistful-api":                fmt.Errorf("not loaded"),
+			"launchctl print system/gaffer.prune":                             fmt.Errorf("not loaded"),
 		},
 	}
 	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: t.TempDir(), Arch: "arm64"}
 	if err := mgr.Add(context.Background(), AddOptions{
-		Repo:          "meseer/fistful-api",
-		CIUser:        "runnerbot",
-		Out:           &bytes.Buffer{},
-		OnlineTimeout: time.Second,
-		PollInterval:  10 * time.Millisecond,
+		Repo:            "meseer/fistful-api",
+		CIUser:          "runnerbot",
+		NoPruneSchedule: true,
+		Out:             &bytes.Buffer{},
+		OnlineTimeout:   time.Second,
+		PollInterval:    10 * time.Millisecond,
 	}); err != nil {
 		t.Fatalf("Add with custom ci-user failed: %v", err)
+	}
+	for _, cmd := range fx.runs {
+		if strings.Contains(cmd, "gaffer.prune") {
+			t.Fatalf("NoPruneSchedule=true should skip installing gaffer.prune: %s", cmd)
+		}
 	}
 	teeKey := "sudo -u runnerbot tee /Users/runnerbot/runners/fistful-api/.path"
 	gotPath, ok := fx.stdins[teeKey]
@@ -234,19 +253,21 @@ func TestAddResolvesRelativeSourceRunnerToAbsPath(t *testing.T) {
 	}
 	fx := &fakeExec{
 		outputs: map[string]string{
-			"gh api repos/meseer/fistful-api":                 `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
-			"id ci":                                           "uid=502(ci)",
+			"gh api repos/meseer/fistful-api": `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id ci":                           "uid=502(ci)",
 			"gh api repos/actions/runner/releases/latest":     releaseJSON,
 			"gh api repos/meseer/fistful-api/actions/runners": `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
 		},
 		errs: map[string]error{
 			"launchctl print system/gaffer.runner.fistful-api": fmt.Errorf("not loaded"),
+			"launchctl print system/gaffer.prune":              fmt.Errorf("not loaded"),
 		},
 	}
 	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: t.TempDir(), Arch: "arm64"}
 	if err := mgr.Add(context.Background(), AddOptions{
 		Repo:            "meseer/fistful-api",
 		SourceRunnerDir: relDir,
+		NoPruneSchedule: true,
 		Out:             &bytes.Buffer{},
 		OnlineTimeout:   time.Second,
 		PollInterval:    10 * time.Millisecond,
@@ -270,21 +291,23 @@ func TestAddFailsWithoutSettingReviewRunnerWhenNeverOnline(t *testing.T) {
 	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
 	fx := &fakeExec{
 		outputs: map[string]string{
-			"gh api repos/meseer/fistful-api":                 `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
-			"id ci":                                           "uid=502(ci)",
+			"gh api repos/meseer/fistful-api": `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id ci":                           "uid=502(ci)",
 			"gh api repos/actions/runner/releases/latest":     releaseJSON,
 			"gh api repos/meseer/fistful-api/actions/runners": `{"runners":[{"id":1,"name":"fistful-api-ci","status":"offline"}]}`,
 		},
 		errs: map[string]error{
 			"launchctl print system/gaffer.runner.fistful-api": fmt.Errorf("not loaded"),
+			"launchctl print system/gaffer.prune":              fmt.Errorf("not loaded"),
 		},
 	}
 	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: t.TempDir(), Arch: "arm64"}
 	err := mgr.Add(context.Background(), AddOptions{
-		Repo:          "meseer/fistful-api",
-		Out:           &bytes.Buffer{},
-		OnlineTimeout: 30 * time.Millisecond,
-		PollInterval:  10 * time.Millisecond,
+		Repo:            "meseer/fistful-api",
+		NoPruneSchedule: true,
+		Out:             &bytes.Buffer{},
+		OnlineTimeout:   30 * time.Millisecond,
+		PollInterval:    10 * time.Millisecond,
 	})
 	if err == nil || !strings.Contains(err.Error(), "stdout.log") || !strings.Contains(err.Error(), "stderr.log") {
 		t.Fatalf("expected timeout error mentioning log files, got: %v", err)
@@ -419,18 +442,58 @@ func TestRemoveRetryAfterFailedRemoveTokenSucceeds(t *testing.T) {
 	}
 }
 
-func TestPruneDoesNotTouchWorkTempOrUpdate(t *testing.T) {
+func TestPruneGuardsActiveJobsAndNeverTouchesWorkTemp(t *testing.T) {
 	fx := &fakeExec{}
 	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, Arch: "arm64"}
 	if err := mgr.Prune(context.Background(), PruneOptions{Days: 7, Out: &bytes.Buffer{}}); err != nil {
 		t.Fatalf("Prune failed: %v", err)
 	}
-	joined := strings.Join(fx.runs, "\n")
-	if strings.Contains(joined, "_temp") || strings.Contains(joined, "_update") {
-		t.Fatalf("F7: Prune must never delete _work/_temp or _update:\n%s", joined)
+	var script string
+	for k, v := range fx.stdins {
+		if strings.Contains(k, "/bin/bash -s") {
+			script = v
+			break
+		}
 	}
-	if !strings.Contains(joined, "_diag") {
-		t.Fatalf("Prune should clean _diag logs:\n%s", joined)
+	if script == "" {
+		t.Fatalf("expected prune script piped on stdin; runs:\n%s", strings.Join(fx.runs, "\n"))
+	}
+	if strings.Contains(script, "_temp") {
+		t.Fatalf("Prune must never delete _work/_temp:\n%s", script)
+	}
+	for _, want := range []string{"pgrep -qx Runner.Worker", "settled", "_diag", ".bun/install/cache", ".npm/_npx"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("prune script missing %q", want)
+		}
+	}
+}
+
+func TestListIgnoresPrunePlist(t *testing.T) {
+	dir := t.TempDir()
+	plist := `<?xml version="1.0" encoding="UTF-8"?>
+<!-- gaffer-repo: meseer/fistful-api -->
+<plist version="1.0"><dict>
+  <key>WorkingDirectory</key><string>/Users/ci/runners/fistful-api</string>
+</dict></plist>`
+	if err := os.WriteFile(filepath.Join(dir, "gaffer.runner.fistful-api.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "gaffer.prune.plist"), []byte("<plist/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"launchctl print system/gaffer.runner.fistful-api": "state = running",
+			"gh api repos/meseer/fistful-api/actions/runners":  `{"runners":[{"id":7,"name":"fistful-api-ci","status":"online","busy":false}]}`,
+		},
+	}
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: dir, Arch: "arm64"}
+	items, err := mgr.List(context.Background())
+	if err != nil {
+		t.Fatalf("List failed: %v", err)
+	}
+	if len(items) != 1 || items[0].Label != "gaffer.runner.fistful-api" {
+		t.Fatalf("expected List to return only repo runner (ignoring gaffer.prune.plist), got: %+v", items)
 	}
 }
 
@@ -457,6 +520,84 @@ func TestListReadsPlistWithoutSudo(t *testing.T) {
 	}
 	if len(items) != 1 || items[0].Repo != "meseer/fistful-api" || !items[0].DaemonUp || items[0].GitHub == nil || items[0].GitHub.Status != "online" {
 		t.Fatalf("unexpected List result: %+v", items)
+	}
+}
+
+type fakeExitErr int
+
+func (e fakeExitErr) Error() string { return fmt.Sprintf("exit status %d", int(e)) }
+func (e fakeExitErr) ExitCode() int { return int(e) }
+
+func TestPruneReportsSkippedWhenJobRunning(t *testing.T) {
+	fx := &fakeExec{
+		errs: map[string]error{
+			"sudo -u ci env HOME=/Users/ci CI_HOME=/Users/ci /bin/bash -s": fakeExitErr(PruneSkippedExitCode),
+		},
+	}
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, Arch: "arm64"}
+	var out bytes.Buffer
+	if err := mgr.Prune(context.Background(), PruneOptions{Out: &out}); err != nil {
+		t.Fatalf("Prune skipped returned error: %v", err)
+	}
+	if strings.Contains(out.String(), "Pruned runner caches") {
+		t.Fatalf("F2: skipped prune must not report success:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "Prune skipped") {
+		t.Fatalf("F2: expected skipped notice, got:\n%s", out.String())
+	}
+}
+
+func TestAddUpdatesStalePruneScriptAndWarnsOnPruneFailure(t *testing.T) {
+	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
+	daemonsDir := t.TempDir()
+	pruneScript := filepath.Join(t.TempDir(), "gaffer-ci-prune.sh")
+	// Pretend gaffer.prune.plist exists and is loaded, but the script on disk is stale.
+	if err := os.WriteFile(filepath.Join(daemonsDir, "gaffer.prune.plist"), []byte("<plist/>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pruneScript, []byte("#!/bin/bash\n# old version\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"gh api repos/meseer/fistful-api": `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id ci":                           "uid=502(ci)",
+			"gh api repos/actions/runner/releases/latest":     releaseJSON,
+			"gh api repos/meseer/fistful-api/actions/runners": `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
+			"launchctl print system/gaffer.prune":             "state = running",
+		},
+		errs: map[string]error{
+			"launchctl print system/gaffer.runner.fistful-api":                                   fmt.Errorf("not loaded"),
+			"sudo launchctl bootstrap system " + filepath.Join(daemonsDir, "gaffer.prune.plist"): fmt.Errorf("bootstrap failed"),
+		},
+	}
+	mgr := Manager{
+		Exec:             fx,
+		GH:               gh.Client{Exec: fx},
+		LaunchDaemonsDir: daemonsDir,
+		PruneScriptPath:  pruneScript,
+		Arch:             "arm64",
+	}
+	var out bytes.Buffer
+	if err := mgr.Add(context.Background(), AddOptions{
+		Repo:          "meseer/fistful-api",
+		Out:           &out,
+		OnlineTimeout: time.Second,
+		PollInterval:  10 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("S3: Add should warn and succeed when prune install fails after runner starts, got: %v", err)
+	}
+	if !strings.Contains(out.String(), "Daily disk prune daemon skipped") {
+		t.Errorf("S2/S3: expected stale prune script update attempt and warning, got:\n%s", out.String())
+	}
+	setReview := false
+	for _, cmd := range fx.runs {
+		if strings.Contains(cmd, "gh variable set REVIEW_RUNNER") {
+			setReview = true
+		}
+	}
+	if !setReview {
+		t.Errorf("S3: REVIEW_RUNNER should still be set after prune warning")
 	}
 }
 

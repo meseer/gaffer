@@ -260,7 +260,7 @@ jobs:
       needs.context.outputs.demoted_provider != 'claude' &&
       !fromJSON(needs.context.outputs.sleeping || '{}').claude &&
       needs.antigravity.outputs.result == ''
-    runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.context.outputs.same_repo == 'true' && (inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER) || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -452,7 +452,7 @@ jobs:
       needs.antigravity.outputs.result == '' &&
       needs.claude.outputs.result == '' &&
       needs.codex.outputs.result == ''
-    runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(needs.context.outputs.same_repo == 'true' && (inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER) || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions:
       contents: read

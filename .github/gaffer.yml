@@ -1,0 +1,9 @@
+# Gaffer repository configuration (dogfooded by .github/workflows/self-review.yml).
+# Kept on [claude] until a self-hosted Mac runner is attached and online for meseer/gaffer.
+review:
+  backends: [claude]
+  high_risk:
+    - "modules/*"
+    - "internal/macos/*"
+    - "internal/plugins/*"
+    - "internal/cli/auth.go"
