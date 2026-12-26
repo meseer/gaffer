@@ -23,8 +23,23 @@ from __future__ import annotations
 import re
 
 VALID_SECTIONS = frozenset({"review", "steward", "linear"})
-VALID_REVIEW_KEYS = frozenset({"backends", "high_risk", "light"})
+VALID_REVIEW_LIST_KEYS = frozenset({"backends", "high_risk", "light"})
+VALID_REVIEW_SCALAR_KEYS = frozenset({"avatar"})
+VALID_REVIEW_KEYS = VALID_REVIEW_LIST_KEYS | VALID_REVIEW_SCALAR_KEYS
 VALID_BACKENDS = frozenset({"antigravity", "claude", "codex"})
+VALID_AVATARS = frozenset({
+    "off",
+    "by-model",
+    "random",
+    "film-owl",
+    "film-bot",
+    "film-cat",
+    "film-lantern",
+    "soccer-bulldog",
+    "soccer-owl",
+    "soccer-bot",
+    "soccer-fox",
+})
 
 
 def _strip_comment(line: str) -> str:
@@ -122,9 +137,13 @@ def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
             raise ValueError(f"line {line_no}: multiline inline lists are not supported; use block list syntax (- item)")
 
         if val == "":
+            if section == "review" and key in VALID_REVIEW_SCALAR_KEYS:
+                raise ValueError(f"line {line_no}: 'review.{key}' must be a scalar string, not a list")
             data[section][key] = []
             current_list_key = key
         elif val.startswith("[") and val.endswith("]"):
+            if section == "review" and key in VALID_REVIEW_SCALAR_KEYS:
+                raise ValueError(f"line {line_no}: 'review.{key}' must be a scalar string, not a list")
             items = _parse_inline_list(val, line_no)
             if section == "review" and key == "backends":
                 normalized = []
@@ -138,9 +157,16 @@ def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
             data[section][key] = items
             current_list_key = ""
         else:
-            if section == "review" and key in VALID_REVIEW_KEYS:
+            if section == "review" and key in VALID_REVIEW_LIST_KEYS:
                 raise ValueError(f"line {line_no}: 'review.{key}' must be a list (got scalar {val!r})")
-            data[section][key] = _unquote(val)
+            scalar = _unquote(val)
+            if section == "review" and key == "avatar":
+                scalar = scalar.lower()
+                if scalar not in VALID_AVATARS:
+                    raise ValueError(
+                        f"line {line_no}: unknown review.avatar {scalar!r} (valid: {', '.join(sorted(VALID_AVATARS))})"
+                    )
+            data[section][key] = scalar
             current_list_key = ""
 
     return data

@@ -131,6 +131,7 @@ All customization is optional and read from `main`:
   ```yaml
   review:
     # backends: [antigravity, claude, codex]  # opt in to Codex
+    # avatar: off                             # off (default) | by-model | random | film-owl | film-bot | film-cat | film-lantern | soccer-bulldog | soccer-owl | soccer-bot | soccer-fox
     high_risk:
       - src/queries.ts
       - src/people.ts

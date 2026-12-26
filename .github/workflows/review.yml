@@ -115,6 +115,8 @@ jobs:
       tier: ${{ steps.prep.outputs.tier }}
       round: ${{ steps.prep.outputs.round }}
       same_repo: ${{ steps.prep.outputs.same_repo }}
+      avatar: ${{ steps.prep.outputs.avatar }}
+      custom_prompt: ${{ steps.prep.outputs.custom_prompt }}
       author_provider: ${{ steps.prep.outputs.author_provider }}
       demoted_provider: ${{ steps.prep.outputs.demoted_provider }}
       provider_order: ${{ steps.prep.outputs.provider_order }}
@@ -196,6 +198,7 @@ jobs:
             thread.md
             round.txt
             tier.txt
+            prior-inline-ids.txt
             config/
           retention-days: 14
 
@@ -551,6 +554,13 @@ jobs:
           permission_issues: write
           permission_statuses: write
 
+      - name: Download review context for inline diff validation
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: review-context
+          path: .review-context
+
       - name: Post verdict or record cooldown
         uses: meseer/gaffer/actions/review-verdict@v0
         env:
@@ -561,6 +571,10 @@ jobs:
           tier: ${{ needs.context.outputs.tier }}
           round: ${{ needs.context.outputs.round }}
           author_provider: ${{ needs.context.outputs.author_provider }}
+          diff_file: .review-context/diff.patch
+          avatar: ${{ needs.context.outputs.avatar }}
+          custom_prompt: ${{ needs.context.outputs.custom_prompt }}
+          prior_inline_ids_file: .review-context/prior-inline-ids.txt
           reviewer_provider: >-
             ${{ needs.antigravity.outputs.result != '' && 'antigravity' ||
                 needs.claude.outputs.result != '' && 'claude' ||

@@ -54,6 +54,18 @@ inputs:
   claude_limited:
     required: false
     default: ''
+  diff_file:
+    required: false
+    default: ''
+  avatar:
+    required: false
+    default: 'off'
+  custom_prompt:
+    required: false
+    default: 'false'
+  prior_inline_ids_file:
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -73,6 +85,10 @@ runs:
         STATUS_CONTEXT: ${{ inputs.status_context }}
         USAGE: ${{ inputs.usage }}
         OUTPUT: ${{ inputs.output }}
+        DIFF_FILE: ${{ inputs.diff_file }}
+        AVATAR_MODE: ${{ inputs.avatar }}
+        CUSTOM_PROMPT: ${{ inputs.custom_prompt }}
+        PRIOR_INLINE_IDS_FILE: ${{ inputs.prior_inline_ids_file }}
       run: |
         set -euo pipefail
         printf '%s' "$OUTPUT" > result.json

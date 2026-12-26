@@ -26,6 +26,7 @@ if _MODULES_DIR not in sys.path:
     sys.path.insert(0, _MODULES_DIR)
 
 from gaffer_yml import (  # noqa: E402
+    VALID_AVATARS,
     VALID_BACKENDS,
     VALID_REVIEW_KEYS,
     VALID_SECTIONS,
@@ -39,6 +40,7 @@ def merge_review_config(
     light_input: str = "",
     backends_input: str = "",
     default_backends: str = '["antigravity","claude"]',
+    avatar_input: str = "",
 ) -> dict[str, str]:
     """Merge `.github/gaffer.yml` review settings with explicit workflow inputs."""
     review = config.get("review") or {}
@@ -68,10 +70,18 @@ def merge_review_config(
         else:
             backends = default_backends
 
+    avatar = avatar_input.strip().lower()
+    if not avatar:
+        cfg_avatar = review.get("avatar")
+        avatar = cfg_avatar.strip().lower() if isinstance(cfg_avatar, str) and cfg_avatar.strip() else "off"
+    if avatar not in VALID_AVATARS:
+        raise ValueError(f"unknown review.avatar {avatar!r} (valid: {', '.join(sorted(VALID_AVATARS))})")
+
     return {
         "high_risk_globs": "\n".join(high_risk),
         "light_globs": "\n".join(light),
         "backends": backends,
+        "avatar": avatar,
     }
 
 
@@ -85,12 +95,17 @@ def main() -> int:
         except ValueError as err:
             print(f"Invalid {path}: {err}", file=sys.stderr)
             return 1
-    merged = merge_review_config(
-        cfg,
-        high_risk_input=os.environ.get("HIGH_RISK_GLOBS", ""),
-        light_input=os.environ.get("LIGHT_GLOBS", ""),
-        backends_input=os.environ.get("BACKENDS_INPUT", ""),
-    )
+    try:
+        merged = merge_review_config(
+            cfg,
+            high_risk_input=os.environ.get("HIGH_RISK_GLOBS", ""),
+            light_input=os.environ.get("LIGHT_GLOBS", ""),
+            backends_input=os.environ.get("BACKENDS_INPUT", ""),
+            avatar_input=os.environ.get("AVATAR_INPUT", ""),
+        )
+    except ValueError as err:
+        print(f"Invalid review config: {err}", file=sys.stderr)
+        return 1
     print(json.dumps(merged))
     return 0
 

@@ -56,7 +56,7 @@ runs:
         source_repo="$GITHUB_WORKSPACE/$SOURCE_DIR"
         test "$(git -C "$source_repo" rev-parse HEAD)" = "$HEAD"
         git -C "$source_repo" archive HEAD | tar -x -C source
-        jq '.properties.findings.items.required += ["resolution"]' \
+        jq '.required = (.properties | keys) | .properties.findings.items.required = (.properties.findings.items.properties | keys)' \
           "$CONTEXT_DIR/config/.gaffer/schema.json" > schema.json
         {
           cat "$CONTEXT_DIR/config/.gaffer/prompt.md"

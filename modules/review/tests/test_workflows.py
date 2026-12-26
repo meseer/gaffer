@@ -207,6 +207,27 @@ class WorkflowContracts(unittest.TestCase):
                 self.assertIn("from __future__ import annotations", text, path)
                 ast.parse(text, filename=path, feature_version=(3, 9))
 
+    def test_avatar_catalog_is_in_sync_across_assets_python_and_go(self):
+        """Avatar slugs stay synchronized across assets/avatars/, render.py, gaffer_yml.py, and doctor.go."""
+        import sys
+        sys.path.insert(0, os.path.join(ROOT, "modules"))
+        sys.path.insert(0, os.path.join(ROOT, "modules", "review"))
+        import gaffer_yml
+        import render
+
+        asset_slugs = {
+            os.path.splitext(name)[0]
+            for name in os.listdir(os.path.join(ROOT, "assets", "avatars"))
+            if name.endswith(".jpg")
+        }
+        self.assertEqual(set(render.AVATARS), asset_slugs)
+        expected_valid = asset_slugs | {"off", "by-model", "random"}
+        self.assertEqual(gaffer_yml.VALID_AVATARS, expected_valid)
+
+        doctor_go = read("internal/cli/doctor.go")
+        for slug in expected_valid:
+            self.assertIn(f'"{slug}": true', doctor_go)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -243,3 +243,26 @@ func TestDoctorFailsOnOfflineRunnerAndBadGafferYML(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateGafferYMLReviewAvatar(t *testing.T) {
+	for _, valid := range []string{
+		"review:\n  avatar: off\n",
+		"review:\n  avatar: by-model\n",
+		"review:\n  avatar: random\n",
+		"review:\n  avatar: soccer-owl\n",
+		"review:\n  avatar: \"film-cat\"\n",
+	} {
+		if err := ValidateGafferYML(valid); err != nil {
+			t.Errorf("ValidateGafferYML(%q) failed unexpectedly: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"review:\n  avatar: pirate\n",
+		"review:\n  avatar: [film-owl]\n",
+		"review:\n  avatar:\n    - film-owl\n",
+	} {
+		if err := ValidateGafferYML(invalid); err == nil {
+			t.Errorf("ValidateGafferYML(%q) succeeded, want error", invalid)
+		}
+	}
+}

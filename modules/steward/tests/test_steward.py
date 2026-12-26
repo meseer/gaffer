@@ -452,6 +452,58 @@ class TrackerBoundaryTests(unittest.TestCase):
             self.assertIn(expected, msg)
         self.assertEqual(len(queries_seen), 1)
 
+    def test_merged_prs_reads_review_payloads_from_pr_reviews_and_issue_comments(self):
+        """F1: merged_prs reads hidden gaffer-review-data payloads from PR Reviews as well as issue comments."""
+        import base64
+
+        def encode(obj: dict) -> str:
+            b64 = base64.b64encode(json.dumps(obj).encode()).decode("ascii")
+            return f"Review body\n<!-- gaffer-review-data: {b64} -->"
+
+        r1_payload = {"tier": "high", "round": 1, "findings": [{"id": "F1", "status": "open"}]}
+        r2_payload = {"tier": "high", "round": 2, "findings": [{"id": "F1", "status": "resolved"}]}
+        pr2_review_only = {"tier": "normal", "round": 1, "findings": [{"id": "F1", "status": "open"}]}
+
+        def fake_gh(args, cwd=None):
+            if args[:2] == ["pr", "list"]:
+                return json.dumps([
+                    {"number": 10, "title": "Mixed", "mergedAt": "2026-12-25T10:00:00Z", "mergeCommit": {"oid": "aaa"}, "additions": 5, "deletions": 1, "files": [{"path": "a.py"}]},
+                    {"number": 11, "title": "PR review only", "mergedAt": "2026-12-25T12:00:00Z", "mergeCommit": {"oid": "bbb"}, "additions": 3, "deletions": 0, "files": [{"path": "b.py"}]},
+                ])
+            endpoint = args[1] if args[0] == "api" else ""
+            if endpoint == "repos/meseer/gaffer/issues/10/comments":
+                return json.dumps([
+                    {"created_at": "2026-12-25T08:00:00Z", "user": {"login": "github-actions[bot]"}, "body": encode(r1_payload)},
+                ])
+            if endpoint == "repos/meseer/gaffer/pulls/10/reviews":
+                return json.dumps([
+                    {"submitted_at": "2026-12-25T09:00:00Z", "user": {"login": "gaffer[bot]"}, "body": encode(r2_payload)},
+                    {"submitted_at": None, "user": {"login": "gaffer[bot]"}, "body": encode({"tier": "light", "findings": []})},
+                ])
+            if endpoint == "repos/meseer/gaffer/issues/11/comments":
+                return json.dumps([])
+            if endpoint == "repos/meseer/gaffer/pulls/11/reviews":
+                return json.dumps([
+                    {"submitted_at": "2026-12-25T11:00:00Z", "user": {"login": "stranger"}, "body": encode({"tier": "light", "findings": []})},
+                    {"submitted_at": "2026-12-25T11:30:00Z", "user": {"login": "gaffer[bot]"}, "body": encode(pr2_review_only)},
+                ])
+            raise AssertionError(f"unexpected gh call: {args}")
+
+        with mock.patch.dict(os.environ, {"GAFFER_BOT_LOGIN": "gaffer[bot]"}):
+            with mock.patch.object(gh_source, "_gh", side_effect=fake_gh):
+                prs = gh_source.merged_prs("meseer/gaffer", "2026-12-24T00:00:00Z")
+
+        self.assertEqual(len(prs), 2)
+        self.assertEqual(prs[0]["number"], 10)
+        self.assertEqual(prs[0]["review_rounds"], 2)
+        self.assertEqual(prs[0]["review_tier"], "high")
+        self.assertEqual(prs[0]["findings"], r2_payload["findings"])
+
+        self.assertEqual(prs[1]["number"], 11)
+        self.assertEqual(prs[1]["review_rounds"], 1)
+        self.assertEqual(prs[1]["review_tier"], "normal")
+        self.assertEqual(prs[1]["findings"], pr2_review_only["findings"])
+
 
 class CloudflareAndMetricsTests(unittest.TestCase):
     def test_cloudflare_unavailable_without_account_or_token(self):
