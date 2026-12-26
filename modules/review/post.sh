@@ -56,13 +56,14 @@ trap 'rm -f "$body"' EXIT
 if [ -z "${RESULT:-}" ] || ! jq -e '(.verdict | type) == "string" and (.findings | type) == "array"
                                      and (.comment | type) == "string"' "$RESULT" >/dev/null 2>&1; then
   why="${WHY:-no result}"
+  owner="${repo%%/*}"
   next_step="Re-run the workflow."
   case "$why" in
     *"claude=no token (Dependabot PR has no Actions secrets)"*)
-      next_step="GitHub withholds Actions secrets from Dependabot \`pull_request\` runs. Add \`CLAUDE_CODE_OAUTH_TOKEN\` to Dependabot secrets (\`gh secret set CLAUDE_CODE_OAUTH_TOKEN --app dependabot -R $repo\`) or comment on this PR to trigger a review via \`issue_comment\`."
+      next_step="GitHub withholds Actions secrets from Dependabot \`pull_request\` runs. Add \`CLAUDE_CODE_OAUTH_TOKEN\` to Dependabot secrets (\`gh secret set CLAUDE_CODE_OAUTH_TOKEN --app dependabot -R $repo\`) or have the repository owner (\`$owner\`) comment on this PR to trigger a review via \`issue_comment\`."
       ;;
     *"claude=no token (fork PR has no Actions secrets)"*)
-      next_step="GitHub withholds Actions secrets from fork \`pull_request\` runs and self-hosted runners are skipped on forks. Review this PR manually or trigger a trusted review after verifying the diff."
+      next_step="GitHub withholds Actions secrets from fork \`pull_request\` runs and self-hosted runners are skipped on forks. Review this PR manually or have the repository owner (\`$owner\`) comment on this PR after verifying the diff to trigger a review via \`issue_comment\`."
       ;;
     *"claude=no token"*)
       next_step="Configure \`CLAUDE_CODE_OAUTH_TOKEN\` (run \`gaffer auth claude $repo\` or \`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo\`) or install and log in \`claude\` on a self-hosted runner, then re-run the workflow."

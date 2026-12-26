@@ -141,6 +141,7 @@ class PostSh(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 1)
         self.assertIn("--app dependabot", calls[0]["body"])
+        self.assertIn("repository owner (`meseer`)", calls[0]["body"])
         self.assertIn("issue_comment", calls[0]["body"])
         self.assertIn("antigravity=not enabled", calls[0]["body"])
 
@@ -151,6 +152,7 @@ class PostSh(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 1)
         self.assertIn("withholds Actions secrets from fork", calls[0]["body"])
+        self.assertIn("repository owner (`meseer`)", calls[0]["body"])
 
     def test_stale_head_does_not_post(self):
         res, calls = self._run(

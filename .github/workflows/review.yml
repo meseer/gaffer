@@ -290,7 +290,7 @@ jobs:
             echo "mode=skip" >> "$GITHUB_OUTPUT"
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
               echo "reason=no token (Dependabot PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
-            elif [ "$SAME_REPO" != "true" ]; then
+            elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO" != "true" ]; then
               echo "reason=no token (fork PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
             else
               echo "reason=no token" >> "$GITHUB_OUTPUT"
@@ -491,7 +491,7 @@ jobs:
             echo "mode=skip" >> "$GITHUB_OUTPUT"
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
               echo "reason=no token (Dependabot PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
-            elif [ "$SAME_REPO" != "true" ]; then
+            elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO" != "true" ]; then
               echo "reason=no token (fork PR has no Actions secrets)" >> "$GITHUB_OUTPUT"
             else
               echo "reason=no token" >> "$GITHUB_OUTPUT"

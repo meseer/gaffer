@@ -114,6 +114,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)
         self.assertIn("'none'", wf)
         self.assertIn("Dependabot PR has no Actions secrets", wf)
+        self.assertEqual(wf.count('elif [ "$EVENT_NAME" = "pull_request" ] && [ "$SAME_REPO" != "true" ]; then'), 2)
         self.assertIn("'not enabled'", wf)
         self.assertIn("'fork PR (self-hosted skipped)'", wf)
 
