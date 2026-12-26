@@ -124,7 +124,7 @@ jobs:
 
       - name: Check whether steward is due
         id: due
-        uses: meseer/gaffer/actions/steward-due@v0
+        uses: meseer/gaffer/actions/steward-due@v0.1.0
         with:
           config_dir: config
           event: ${{ inputs.tick && 'schedule' || github.event_name }}
@@ -155,7 +155,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Gather weekly context
-        uses: meseer/gaffer/actions/steward-gather@v0
+        uses: meseer/gaffer/actions/steward-gather@v0.1.0
         with:
           config_json: ${{ needs.due.outputs.config_json }}
           out_dir: .steward-context
@@ -194,7 +194,7 @@ jobs:
 
       - name: Run Antigravity steward
         id: agy
-        uses: meseer/gaffer/actions/steward-antigravity@v0
+        uses: meseer/gaffer/actions/steward-antigravity@v0.1.0
         with:
           model: ${{ needs.due.outputs.agy_model }}
           allow_fallback: ${{ needs.due.outputs.use_claude == 'true' }}
@@ -249,7 +249,7 @@ jobs:
       - name: Run Claude steward
         id: claude
         if: steps.token.outputs.present == 'true'
-        uses: meseer/gaffer/actions/steward-claude@v0
+        uses: meseer/gaffer/actions/steward-claude@v0.1.0
         with:
           model: ${{ needs.due.outputs.claude_model }}
           effort: ${{ needs.due.outputs.claude_effort }}
@@ -291,7 +291,7 @@ jobs:
           path: .steward-context
 
       - name: Publish report and debt issues
-        uses: meseer/gaffer/actions/steward-publish@v0
+        uses: meseer/gaffer/actions/steward-publish@v0.1.0
         with:
           result: ${{ needs.antigravity.outputs.result || needs.claude.outputs.result }}
           context_dir: .steward-context
