@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Provider cooldowns for one Review run, carried in its commit status."""
 
+from __future__ import annotations
+
 import json
 import os
 import re

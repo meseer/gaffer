@@ -12,6 +12,12 @@ inputs:
     required: true
   model:
     required: true
+  author_provider:
+    required: false
+    default: ''
+  reviewer_provider:
+    required: false
+    default: ''
   marker:
     required: false
     default: gaffer-review
@@ -61,6 +67,8 @@ runs:
         TIER: ${{ inputs.tier }}
         ROUND: ${{ inputs.round }}
         MODEL: ${{ inputs.model }}
+        AUTHOR_PROVIDER: ${{ inputs.author_provider }}
+        REVIEWER_PROVIDER: ${{ inputs.reviewer_provider }}
         MARKER: ${{ inputs.marker }}
         STATUS_CONTEXT: ${{ inputs.status_context }}
         USAGE: ${{ inputs.usage }}
@@ -96,7 +104,7 @@ runs:
         echo "$description" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Report review failure
-      if: inputs.output == '' && steps.quota.outcome != 'success'
+      if: ${{ !cancelled() && inputs.output == '' && steps.quota.outcome != 'success' }}
       shell: bash
       env:
         NUMBER: ${{ inputs.number }}
@@ -104,6 +112,8 @@ runs:
         TIER: ${{ inputs.tier }}
         ROUND: ${{ inputs.round }}
         MODEL: ${{ inputs.model }}
+        AUTHOR_PROVIDER: ${{ inputs.author_provider }}
+        REVIEWER_PROVIDER: ${{ inputs.reviewer_provider }}
         MARKER: ${{ inputs.marker }}
         STATUS_CONTEXT: ${{ inputs.status_context }}
         WHY: ${{ inputs.why || 'no reviewer produced a verdict' }}

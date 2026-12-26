@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for modules/providers/author.py."""
 
+from __future__ import annotations
+
 import os
 import sys
 import unittest
@@ -26,6 +28,27 @@ class DetectProvider(unittest.TestCase):
         commits = [commit("Refactor\n\nCo-Authored-By: Antigravity <noreply@google.com>")]
         self.assertEqual(author.detect_provider(commits), "antigravity")
 
+    def test_detects_from_pr_label_before_trailers(self):
+        commits = [commit("Work\n\nCo-Authored-By: Claude <noreply@anthropic.com>")]
+        pr = {"labels": ["enhancement", "author:antigravity"], "headRefName": "main-fix", "body": ""}
+        self.assertEqual(author.detect_provider(commits, pr=pr), "antigravity")
+
+    def test_detects_from_hidden_body_marker(self):
+        pr = {"labels": [], "headRefName": "feature-x", "body": "Summary\n<!-- author: antigravity -->\n"}
+        self.assertEqual(author.detect_provider([commit("Add thing")], pr=pr), "antigravity")
+        pr2 = {"labels": [], "headRefName": "feature-y", "body": "<!-- gaffer-author: claude -->"}
+        self.assertEqual(author.detect_provider([], pr=pr2), "claude")
+
+    def test_detects_from_branch_prefix(self):
+        for branch, expected in (
+            ("claude/fix-auth", "claude"),
+            ("agy/review-engine", "antigravity"),
+            ("antigravity-setup", "antigravity"),
+            ("codex/cleanup", "codex"),
+        ):
+            pr = {"labels": [], "headRefName": branch, "body": ""}
+            self.assertEqual(author.detect_provider([commit("Work")], pr=pr), expected, branch)
+
     def test_human_commit_returns_empty(self):
         commits = [commit("Update README\n\nJust a manual doc tweak")]
         self.assertEqual(author.detect_provider(commits), "")
@@ -43,21 +66,30 @@ class DetectProvider(unittest.TestCase):
 
 
 class PlanBackends(unittest.TestCase):
-    def test_excludes_author_provider_when_other_backends_exist(self):
-        order = author.plan_backends(["antigravity", "codex", "claude"], author_provider="claude", exclude_author=True)
-        self.assertEqual(order, ["antigravity", "codex"])
+    def test_demotes_author_provider_to_end_when_other_backends_exist(self):
+        order = author.plan_backends(["antigravity", "claude"], author_provider="claude", exclude_author=True)
+        self.assertEqual(order, ["antigravity", "claude"])
+        self.assertEqual(author.demoted_provider(order, "claude", True), "claude")
 
-    def test_excludes_antigravity_when_antigravity_authored(self):
-        order = author.plan_backends(["antigravity", "codex", "claude"], author_provider="antigravity", exclude_author=True)
-        self.assertEqual(order, ["codex", "claude"])
+    def test_demotes_antigravity_behind_claude_and_codex(self):
+        order = author.plan_backends(["antigravity", "claude", "codex"], author_provider="antigravity", exclude_author=True)
+        self.assertEqual(order, ["claude", "codex", "antigravity"])
+        self.assertEqual(author.demoted_provider(order, "antigravity", True), "antigravity")
 
-    def test_keeps_only_backend_if_excluding_would_leave_none(self):
+    def test_keeps_only_backend_without_demotion(self):
         order = author.plan_backends(["claude"], author_provider="claude", exclude_author=True)
         self.assertEqual(order, ["claude"])
+        self.assertEqual(author.demoted_provider(order, "claude", True), "")
+
+    def test_unknown_author_preserves_order_with_no_demotion(self):
+        order = author.plan_backends(["antigravity", "claude"], author_provider="", exclude_author=True)
+        self.assertEqual(order, ["antigravity", "claude"])
+        self.assertEqual(author.demoted_provider(order, "", True), "")
 
     def test_explicit_override_wins(self):
-        order = author.plan_backends(["antigravity", "codex"], author_provider="claude", exclude_author=True, override="claude")
-        self.assertEqual(order, ["claude"])
+        order = author.plan_backends(["antigravity", "claude"], author_provider="claude", exclude_author=True, override="codex")
+        self.assertEqual(order, ["codex"])
+        self.assertEqual(author.demoted_provider(order, "claude", True, "codex"), "")
 
     def test_unknown_override_raises(self):
         with self.assertRaises(ValueError):

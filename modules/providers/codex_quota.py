@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Read Codex account quota without starting a model turn."""
 
+from __future__ import annotations
+
 import datetime
 import json
 import subprocess

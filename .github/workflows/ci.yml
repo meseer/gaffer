@@ -15,25 +15,34 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Run Python unit tests
+      - name: Run Python unit tests (system Python)
         run: python3 -m unittest discover -s modules/review/tests -v
+
+      - name: Set up Python 3.9 (macOS system Python compatibility)
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.9'
+
+      - name: Run Python unit tests (Python 3.9)
+        run: python -m unittest discover -s modules/review/tests -v
 
       - name: Check shell scripts and JSON schemas
         run: |
           set -euo pipefail
-          for f in modules/review/*.sh; do
+          for f in modules/review/*.sh scripts/*.sh; do
+            [ -f "$f" ] || continue
             bash -n "$f"
           done
           jq -e . modules/providers/models.json >/dev/null
           jq -e . modules/review/schema.json >/dev/null
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck modules/review/*.sh
+            shellcheck modules/review/*.sh scripts/*.sh
           fi
 
       - name: Validate workflow and action YAML syntax
         run: |
-          python3 - <<'PY'
-          import glob, sys, yaml
+          /usr/bin/python3 - <<'PY'
+          import glob, yaml
           files = sorted(glob.glob(".github/workflows/*.yml") + glob.glob("actions/*/action.yml"))
           for path in files:
               with open(path) as f:

@@ -28,4 +28,8 @@ permissions:
 jobs:
   review:
     uses: meseer/gaffer/.github/workflows/review.yml@v1
-    secrets: inherit
+    with:
+      high_risk_globs: |
+        modules/*
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

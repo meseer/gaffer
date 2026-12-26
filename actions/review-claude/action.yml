@@ -33,6 +33,8 @@ outputs:
     value: ${{ steps.usage.outputs.line }}
   limited_until:
     value: ${{ steps.why.outputs.limited_until }}
+  reason:
+    value: ${{ steps.claude.outputs.structured_output != '' && 'ok' || steps.why.outputs.reason || 'failed' }}
 
 runs:
   using: composite
@@ -86,6 +88,9 @@ runs:
             reset=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/limit.py" <<< "$message" || true)
           fi
           echo "limited_until=${reset:-0}" >> "$GITHUB_OUTPUT"
+          echo "reason=quota limit" >> "$GITHUB_OUTPUT"
+        else
+          echo "reason=failed" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Record usage

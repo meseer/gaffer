@@ -4,6 +4,8 @@
     GH_TOKEN=... GH_REPO=owner/repo python3 modules/review/retry.py
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re

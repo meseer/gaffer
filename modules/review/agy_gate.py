@@ -9,6 +9,8 @@ commands (`diff`, `log`, `show`, `blame`) without shell metacharacters or
 dangerous git flags (`-c`, `--output`, `--ext-diff`, `--exec`, `--textconv`).
 """
 
+from __future__ import annotations
+
 import json
 import re
 import shlex

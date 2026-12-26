@@ -40,8 +40,8 @@ while IFS= read -r path; do
   fi
 
   case "$path" in
-    # Always high: CI/CD workflows, reusable actions, review security gates, migrations.
-    .github/* | actions/* | modules/review/agy_gate.py | *migrations*/* | *.sql)
+    # Always high: CI/CD workflows, reusable actions, database migrations.
+    .github/* | actions/* | *migrations*/* | *.sql)
       echo high
       exit 0 ;;
 

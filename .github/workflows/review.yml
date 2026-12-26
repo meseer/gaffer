@@ -1,13 +1,14 @@
 # Reusable adversarial PR review workflow (docs/review.md).
 #
-# Caller repos invoke this with a thin ~18-line wrapper:
+# Caller repos invoke this with a thin ~25-line wrapper:
 #   uses: meseer/gaffer/.github/workflows/review.yml@v1
-#   secrets: inherit
+#   secrets:
+#     CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 #
 # Security boundary:
 #   - `context` reads standards/rules from the caller repo's default branch (`main`).
-#   - `antigravity` and `codex` run read-only inside sandboxes with zero secrets and
-#     `persist-credentials: false`.
+#   - `antigravity`, `codex`, and `fallback_local` run read-only inside sandboxes on
+#     same-repo PRs only, with zero secrets and `persist-credentials: false`.
 #   - Only `report` writes the PR comment and commit status.
 
 name: Gaffer Review
@@ -26,17 +27,17 @@ on:
         required: false
         default: review
       backends:
-        description: Ordered JSON array of candidate providers
+        description: Ordered JSON array of candidate providers (Codex is opt-in)
         type: string
         required: false
-        default: '["antigravity","codex","claude"]'
+        default: '["antigravity","claude"]'
       backend:
         description: Override backend (auto, antigravity, codex, claude); defaults to vars.REVIEW_BACKEND or auto
         type: string
         required: false
         default: ''
       exclude_author_provider:
-        description: Exclude the provider that authored the PR when another backend is available
+        description: Prefer a different provider than the PR author (demoting the author's provider to last resort)
         type: boolean
         required: false
         default: true
@@ -107,7 +108,9 @@ jobs:
       number: ${{ steps.prep.outputs.number }}
       tier: ${{ steps.prep.outputs.tier }}
       round: ${{ steps.prep.outputs.round }}
+      same_repo: ${{ steps.prep.outputs.same_repo }}
       author_provider: ${{ steps.prep.outputs.author_provider }}
+      demoted_provider: ${{ steps.prep.outputs.demoted_provider }}
       provider_order: ${{ steps.prep.outputs.provider_order }}
       use_antigravity: ${{ steps.prep.outputs.use_antigravity }}
       use_codex: ${{ steps.prep.outputs.use_codex }}
@@ -189,6 +192,8 @@ jobs:
     needs: context
     if: >-
       needs.context.outputs.use_antigravity == 'true' &&
+      needs.context.outputs.demoted_provider != 'antigravity' &&
+      needs.context.outputs.same_repo == 'true' &&
       !fromJSON(needs.context.outputs.sleeping || '{}').antigravity
     runs-on: ${{ fromJSON(inputs.antigravity_runner || vars.ANTIGRAVITY_RUNNER || vars.REVIEW_RUNNER || '["self-hosted", "macOS", "ARM64"]') }}
     timeout-minutes: 30
@@ -199,6 +204,7 @@ jobs:
       usage: ${{ steps.agy.outputs.usage }}
       model: ${{ steps.agy.outputs.model }}
       limited_until: ${{ steps.agy.outputs.limited_until }}
+      reason: ${{ steps.agy.outputs.reason }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -220,56 +226,17 @@ jobs:
           head: ${{ needs.context.outputs.head }}
           round: ${{ needs.context.outputs.round }}
           tier: ${{ needs.context.outputs.tier }}
-          allow_fallback: ${{ needs.context.outputs.use_codex == 'true' || needs.context.outputs.use_claude == 'true' }}
-
-  codex:
-    name: Codex
-    needs: [context, antigravity]
-    if: >-
-      !cancelled() && needs.context.result == 'success' &&
-      needs.context.outputs.use_codex == 'true' &&
-      !fromJSON(needs.context.outputs.sleeping || '{}').codex &&
-      needs.antigravity.outputs.result == ''
-    runs-on: ${{ fromJSON(inputs.codex_runner || vars.CODEX_RUNNER || vars.ANTIGRAVITY_RUNNER || vars.REVIEW_RUNNER || '["self-hosted", "macOS", "ARM64"]') }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    outputs:
-      result: ${{ steps.codex.outputs.result }}
-      usage: ${{ steps.codex.outputs.usage }}
-      limited_until: ${{ steps.codex.outputs.limited_until }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.context.outputs.head }}
-          path: codex-review-source
-          persist-credentials: false
-
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: review-context
-          path: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}
-
-      - name: Review with Codex
-        id: codex
-        uses: meseer/gaffer/actions/review-codex@v1
-        with:
-          model: ${{ needs.context.outputs.codex_model }}
-          effort: ${{ needs.context.outputs.codex_effort }}
-          head: ${{ needs.context.outputs.head }}
-          source_dir: codex-review-source
-          context_dir: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}
-          allow_fallback: ${{ needs.context.outputs.use_claude == 'true' }}
+          allow_fallback: ${{ needs.context.outputs.use_claude == 'true' || needs.context.outputs.use_codex == 'true' }}
 
   claude:
     name: Claude
-    needs: [context, antigravity, codex]
+    needs: [context, antigravity]
     if: >-
       !cancelled() && needs.context.result == 'success' &&
       needs.context.outputs.use_claude == 'true' &&
+      needs.context.outputs.demoted_provider != 'claude' &&
       !fromJSON(needs.context.outputs.sleeping || '{}').claude &&
-      needs.antigravity.outputs.result == '' &&
-      needs.codex.outputs.result == ''
+      needs.antigravity.outputs.result == ''
     runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 30
     permissions:
@@ -281,6 +248,7 @@ jobs:
       model: ${{ steps.claude.outputs.model }}
       usage: ${{ steps.claude.outputs.usage }}
       limited_until: ${{ steps.claude.outputs.limited_until }}
+      reason: ${{ steps.token.outputs.present != 'true' && 'no token' || steps.claude.outputs.reason }}
     steps:
       - name: Check Claude OAuth token
         id: token
@@ -318,11 +286,195 @@ jobs:
           tier: ${{ needs.context.outputs.tier }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ github.token }}
+          allow_fallback: ${{ (needs.context.outputs.use_codex == 'true' && needs.context.outputs.demoted_provider != 'codex') || needs.context.outputs.demoted_provider != '' }}
+
+  codex:
+    name: Codex
+    needs: [context, antigravity, claude]
+    if: >-
+      !cancelled() && needs.context.result == 'success' &&
+      needs.context.outputs.use_codex == 'true' &&
+      needs.context.outputs.demoted_provider != 'codex' &&
+      needs.context.outputs.same_repo == 'true' &&
+      !fromJSON(needs.context.outputs.sleeping || '{}').codex &&
+      needs.antigravity.outputs.result == '' &&
+      needs.claude.outputs.result == ''
+    runs-on: ${{ fromJSON(inputs.codex_runner || vars.CODEX_RUNNER || vars.ANTIGRAVITY_RUNNER || vars.REVIEW_RUNNER || '["self-hosted", "macOS", "ARM64"]') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.codex.outputs.result }}
+      usage: ${{ steps.codex.outputs.usage }}
+      limited_until: ${{ steps.codex.outputs.limited_until }}
+      reason: ${{ steps.codex.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.context.outputs.head }}
+          path: codex-review-source
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-context
+          path: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Review with Codex
+        id: codex
+        uses: meseer/gaffer/actions/review-codex@v1
+        with:
+          model: ${{ needs.context.outputs.codex_model }}
+          effort: ${{ needs.context.outputs.codex_effort }}
+          head: ${{ needs.context.outputs.head }}
+          source_dir: codex-review-source
+          context_dir: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}
+          allow_fallback: ${{ needs.context.outputs.demoted_provider != '' }}
+
+  # Last-resort same-provider fallback when all cross-provider reviewers were unavailable.
+  # Split into local (zero secrets, contents: read) and Claude to keep the security boundary intact.
+  fallback_local:
+    name: Same-provider fallback (local)
+    needs: [context, antigravity, claude, codex]
+    if: >-
+      !cancelled() && needs.context.result == 'success' &&
+      needs.context.outputs.same_repo == 'true' &&
+      ((needs.context.outputs.demoted_provider == 'antigravity' && !fromJSON(needs.context.outputs.sleeping || '{}').antigravity) ||
+       (needs.context.outputs.demoted_provider == 'codex' && !fromJSON(needs.context.outputs.sleeping || '{}').codex)) &&
+      needs.antigravity.outputs.result == '' &&
+      needs.claude.outputs.result == '' &&
+      needs.codex.outputs.result == ''
+    runs-on: >-
+      ${{ fromJSON(
+        needs.context.outputs.demoted_provider == 'codex' &&
+          (inputs.codex_runner || vars.CODEX_RUNNER || vars.ANTIGRAVITY_RUNNER || vars.REVIEW_RUNNER || '["self-hosted", "macOS", "ARM64"]') ||
+          (inputs.antigravity_runner || vars.ANTIGRAVITY_RUNNER || vars.REVIEW_RUNNER || '["self-hosted", "macOS", "ARM64"]')
+      ) }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      provider: ${{ needs.context.outputs.demoted_provider }}
+      result: ${{ steps.agy.outputs.structured_output || steps.codex.outputs.result }}
+      model: ${{ steps.agy.outputs.model || needs.context.outputs.codex_model }}
+      usage: ${{ steps.agy.outputs.usage || steps.codex.outputs.usage }}
+      limited_until: ${{ steps.agy.outputs.limited_until || steps.codex.outputs.limited_until }}
+      reason: ${{ steps.agy.outputs.reason || steps.codex.outputs.reason }}
+    steps:
+      - if: needs.context.outputs.demoted_provider == 'antigravity'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.context.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - if: needs.context.outputs.demoted_provider == 'antigravity'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-context
+          path: .review-context
+
+      - name: Fallback review with Antigravity
+        id: agy
+        if: needs.context.outputs.demoted_provider == 'antigravity'
+        uses: meseer/gaffer/actions/review-antigravity@v1
+        with:
+          model: ${{ needs.context.outputs.agy_model }}
+          number: ${{ needs.context.outputs.number }}
+          head: ${{ needs.context.outputs.head }}
+          round: ${{ needs.context.outputs.round }}
+          tier: ${{ needs.context.outputs.tier }}
+          allow_fallback: 'false'
+
+      - if: needs.context.outputs.demoted_provider == 'codex'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.context.outputs.head }}
+          path: codex-review-source
+          persist-credentials: false
+
+      - if: needs.context.outputs.demoted_provider == 'codex'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-context
+          path: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Fallback review with Codex
+        id: codex
+        if: needs.context.outputs.demoted_provider == 'codex'
+        uses: meseer/gaffer/actions/review-codex@v1
+        with:
+          model: ${{ needs.context.outputs.codex_model }}
+          effort: ${{ needs.context.outputs.codex_effort }}
+          head: ${{ needs.context.outputs.head }}
+          source_dir: codex-review-source
+          context_dir: ${{ runner.temp }}/codex-review-${{ github.run_id }}-${{ github.run_attempt }}
+          allow_fallback: 'false'
+
+  fallback_claude:
+    name: Same-provider fallback (Claude)
+    needs: [context, antigravity, claude, codex]
+    if: >-
+      !cancelled() && needs.context.result == 'success' &&
+      needs.context.outputs.demoted_provider == 'claude' &&
+      !fromJSON(needs.context.outputs.sleeping || '{}').claude &&
+      needs.antigravity.outputs.result == '' &&
+      needs.claude.outputs.result == '' &&
+      needs.codex.outputs.result == ''
+    runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    outputs:
+      result: ${{ steps.claude.outputs.result }}
+      model: ${{ steps.claude.outputs.model }}
+      usage: ${{ steps.claude.outputs.usage }}
+      limited_until: ${{ steps.claude.outputs.limited_until }}
+      reason: ${{ steps.token.outputs.present != 'true' && 'no token' || steps.claude.outputs.reason }}
+    steps:
+      - name: Check Claude OAuth token
+        id: token
+        env:
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          echo "present=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not configured; skipping Claude Actions fallback."
+          fi
+
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.context.outputs.head }}
+          fetch-depth: 0
+
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: review-context
+          path: .review-context
+
+      - name: Fallback review with Claude
+        id: claude
+        if: steps.token.outputs.present == 'true'
+        uses: meseer/gaffer/actions/review-claude@v1
+        with:
+          model: ${{ needs.context.outputs.claude_model }}
+          effort: ${{ needs.context.outputs.claude_effort }}
+          turns: ${{ needs.context.outputs.claude_turns }}
+          number: ${{ needs.context.outputs.number }}
+          head: ${{ needs.context.outputs.head }}
+          round: ${{ needs.context.outputs.round }}
+          tier: ${{ needs.context.outputs.tier }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
           allow_fallback: 'false'
 
   report:
     name: Verdict
-    needs: [context, antigravity, codex, claude]
+    needs: [context, antigravity, claude, codex, fallback_local, fallback_claude]
     if: ${{ !cancelled() && needs.context.result == 'success' }}
     runs-on: ${{ fromJSON(inputs.runner || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
     permissions:
@@ -339,24 +491,46 @@ jobs:
           head: ${{ needs.context.outputs.head }}
           tier: ${{ needs.context.outputs.tier }}
           round: ${{ needs.context.outputs.round }}
+          author_provider: ${{ needs.context.outputs.author_provider }}
+          reviewer_provider: >-
+            ${{ needs.antigravity.outputs.result != '' && 'antigravity' ||
+                needs.claude.outputs.result != '' && 'claude' ||
+                needs.codex.outputs.result != '' && 'codex' ||
+                needs.fallback_local.outputs.result != '' && needs.fallback_local.outputs.provider ||
+                needs.fallback_claude.outputs.result != '' && 'claude' || '' }}
           marker: ${{ inputs.marker }}
           status_context: ${{ inputs.status_context }}
           model: >-
             ${{ needs.antigravity.outputs.result != '' && (needs.antigravity.outputs.model || needs.context.outputs.agy_model) ||
-                needs.codex.outputs.result != '' && needs.context.outputs.codex_model ||
                 needs.claude.outputs.result != '' && (needs.claude.outputs.model || needs.context.outputs.claude_model) ||
+                needs.codex.outputs.result != '' && needs.context.outputs.codex_model ||
+                needs.fallback_local.outputs.result != '' && needs.fallback_local.outputs.model ||
+                needs.fallback_claude.outputs.result != '' && (needs.fallback_claude.outputs.model || needs.context.outputs.claude_model) ||
                 needs.context.outputs.agy_model }}
-          output: ${{ needs.antigravity.outputs.result || needs.codex.outputs.result || needs.claude.outputs.result }}
+          output: >-
+            ${{ needs.antigravity.outputs.result ||
+                needs.claude.outputs.result ||
+                needs.codex.outputs.result ||
+                needs.fallback_local.outputs.result ||
+                needs.fallback_claude.outputs.result }}
           usage: >-
             ${{ needs.antigravity.outputs.result != '' && needs.antigravity.outputs.usage ||
+                needs.claude.outputs.result != '' && needs.claude.outputs.usage ||
                 needs.codex.outputs.result != '' && needs.codex.outputs.usage ||
-                needs.claude.outputs.usage }}
+                needs.fallback_local.outputs.result != '' && needs.fallback_local.outputs.usage ||
+                needs.fallback_claude.outputs.usage }}
           why: >-
-            antigravity=${{ needs.antigravity.result }}, codex=${{ needs.codex.result }}, claude=${{ needs.claude.result }}
+            antigravity=${{ needs.antigravity.outputs.reason || (needs.fallback_local.outputs.provider == 'antigravity' && needs.fallback_local.outputs.reason) || needs.antigravity.result }},
+            claude=${{ needs.claude.outputs.reason || needs.fallback_claude.outputs.reason || needs.claude.result }},
+            codex=${{ needs.codex.outputs.reason || (needs.fallback_local.outputs.provider == 'codex' && needs.fallback_local.outputs.reason) || needs.codex.result }}
           sleeping: ${{ needs.context.outputs.sleeping }}
           prior: ${{ needs.context.outputs.prior }}
           cloud_disabled: ${{ needs.context.outputs.cloud_disabled }}
           quota_count: ${{ needs.context.outputs.quota_count }}
-          antigravity_limited: ${{ needs.antigravity.outputs.limited_until }}
-          codex_limited: ${{ needs.codex.outputs.limited_until }}
-          claude_limited: ${{ needs.claude.outputs.limited_until }}
+          antigravity_limited: >-
+            ${{ needs.antigravity.outputs.limited_until ||
+                (needs.fallback_local.outputs.provider == 'antigravity' && needs.fallback_local.outputs.limited_until || '') }}
+          codex_limited: >-
+            ${{ needs.codex.outputs.limited_until ||
+                (needs.fallback_local.outputs.provider == 'codex' && needs.fallback_local.outputs.limited_until || '') }}
+          claude_limited: ${{ needs.claude.outputs.limited_until || needs.fallback_claude.outputs.limited_until }}

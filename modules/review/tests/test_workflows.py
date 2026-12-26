@@ -1,0 +1,79 @@
+#!/usr/bin/env python3
+"""Static contract tests for gaffer workflows, actions, and docs."""
+
+from __future__ import annotations
+
+import os
+import re
+import unittest
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+
+
+def read(rel: str) -> str:
+    with open(os.path.join(ROOT, rel)) as f:
+        return f.read()
+
+
+class WorkflowContracts(unittest.TestCase):
+    def test_verdict_failure_step_runs_when_cooldown_recording_fails(self):
+        """F2: Report review failure must include !cancelled() so a failed quota step does not skip it."""
+        text = read("actions/review-verdict/action.yml")
+        match = re.search(
+            r"-\s+name:\s+Report review failure\s*\n\s+if:\s*(.+)",
+            text,
+        )
+        self.assertIsNotNone(match, "Report review failure step not found")
+        cond = match.group(1)
+        self.assertIn("!cancelled()", cond)
+        self.assertIn("steps.quota.outcome != 'success'", cond)
+
+    def test_default_backends_omit_codex(self):
+        """F5: Codex is opt-in; default backends are Antigravity and Claude."""
+        for rel in (".github/workflows/review.yml", "actions/review-prepare/action.yml"):
+            text = read(rel)
+            self.assertIn("'[\"antigravity\",\"claude\"]'", text, rel)
+
+    def test_caller_templates_do_not_use_secrets_inherit(self):
+        """S3: Callers should pass CLAUDE_CODE_OAUTH_TOKEN explicitly, never secrets: inherit."""
+        for rel in (".github/workflows/self-review.yml", "README.md", "docs/adopting.md"):
+            text = read(rel)
+            self.assertNotRegex(text, r"(?m)^\s*secrets:\s*inherit\b", rel)
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN:", text, rel)
+
+    def test_self_review_marks_modules_high_risk(self):
+        """S2: gaffer's own modules/* (including prompt-base.md) are high risk."""
+        text = read(".github/workflows/self-review.yml")
+        self.assertIn("modules/*", text)
+        default_tier = read("modules/review/default-tier.sh")
+        self.assertNotIn("agy_gate.py", default_tier)
+
+    def test_provider_actions_expose_reason_output(self):
+        """S4: Each provider action reports a human-readable failure reason."""
+        for rel in (
+            "actions/review-antigravity/action.yml",
+            "actions/review-codex/action.yml",
+            "actions/review-claude/action.yml",
+        ):
+            text = read(rel)
+            self.assertRegex(text, r"(?m)^\s+reason:\s*$", rel)
+
+    def test_local_review_jobs_guard_same_repo(self):
+        """Self-hosted Mac runner jobs must only run on same-repo PRs."""
+        text = read(".github/workflows/review.yml")
+        self.assertGreaterEqual(text.count("needs.context.outputs.same_repo == 'true'"), 3)
+
+    def test_all_python_modules_declare_future_annotations(self):
+        """F4: Every Python file in modules/ works on macOS's system Python 3.9."""
+        for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):
+            for name in filenames:
+                if not name.endswith(".py"):
+                    continue
+                path = os.path.join(dirpath, name)
+                with open(path) as f:
+                    text = f.read()
+                self.assertIn("from __future__ import annotations", text, path)
+
+
+if __name__ == "__main__":
+    unittest.main()

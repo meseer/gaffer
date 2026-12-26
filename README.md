@@ -7,13 +7,13 @@ Shared agent automation and adversarial PR review workflows for `meseer/*` repos
 | Module | Status | What it does |
 |---|---|---|
 | `modules/providers/` | Active | Shared model tier mapping (`models.json`), quota reset parsing (`limit.py`, `codex_quota.py`), and PR author-provider detection (`author.py`) |
-| `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Codex, and Claude Code Actions, with structured findings, risk tiers, and quota cooldown retries |
-| `modules/linear/` | Planned | Shared Linear issue scheduler, claiming, handoffs, and multi-provider build orchestration |
+| `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Claude Code Actions, and opt-in Codex, with structured findings, risk tiers, and quota cooldown retries |
 | `modules/steward/` | Planned | Weekly codebase health steward |
+| `modules/linear/` | Planned | Shared Linear issue scheduler, claiming, handoffs, and multi-provider build orchestration |
 
 ## Quick start (caller repository)
 
-Add `.github/workflows/review.yml` (~20 lines) to any private repository under `meseer`:
+Add `.github/workflows/review.yml` (~25 lines) to a repository:
 
 ```yaml
 name: Review
@@ -43,7 +43,8 @@ permissions:
 jobs:
   review:
     uses: meseer/gaffer/.github/workflows/review.yml@v1
-    secrets: inherit
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
 No other files are required. See [docs/adopting.md](docs/adopting.md) for runner setup and optional per-repo overrides, and [docs/review.md](docs/review.md) for how the review engine works.

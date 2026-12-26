@@ -2,7 +2,7 @@
 
 ## 1. Zero-config workflow
 
-Add `.github/workflows/review.yml`:
+Add `.github/workflows/review.yml` (passing only the optional secret `gaffer` uses—never `secrets: inherit`):
 
 ```yaml
 name: Review
@@ -32,7 +32,8 @@ permissions:
 jobs:
   review:
     uses: meseer/gaffer/.github/workflows/review.yml@v1
-    secrets: inherit
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
 Optional: add `.github/workflows/review-retry.yml` to automatically re-run rounds that hit provider quota limits (runs on your self-hosted runner at 0 billed GitHub minutes):
@@ -60,24 +61,55 @@ jobs:
     uses: meseer/gaffer/.github/workflows/review-retry.yml@v1
 ```
 
-## 2. Register a self-hosted Mac runner (for Antigravity / Codex)
+## 2. Register a self-hosted Mac runner (headless `ci` user)
 
-Under a personal GitHub account, self-hosted runners are registered per repository. On the Mac where `agy` and `codex` are already installed under the `ci` user, create an additional runner directory for the new repo (it automatically reuses `/Users/ci/.local/bin/agy` and `codex` without re-logging in):
+Under a personal GitHub account, self-hosted runners are registered per repository. Because the `ci` user on macOS has no GUI login session, run each runner as a **LaunchDaemon** in `/Library/LaunchDaemons` with `UserName` set to `ci` (do **not** use `./svc.sh`, which installs a `LaunchAgent` under `~/Library/LaunchAgents` and won't start headlessly or survive reboots).
 
-```bash
-# As the `ci` user on the Mac:
-mkdir -p ~/actions-runner-<repo> && cd ~/actions-runner-<repo>
-# Unpack actions-runner (or copy from an existing runner tarball)
-./config.sh --url https://github.com/meseer/<repo> --token <REGISTRATION_TOKEN> \
-  --name <repo>-ci --labels self-hosted,macOS,ARM64,<repo>-ci --unattended
-./svc.sh install && ./svc.sh start
-```
+1. Mint a registration token from your own shell:
 
-Get `<REGISTRATION_TOKEN>` via:
+   ```bash
+   TOKEN=$(gh api --method POST repos/meseer/<repo>/actions/runners/registration-token --jq .token)
+   ```
 
-```bash
-gh api --method POST repos/meseer/<repo>/actions/runners/registration-token --jq .token
-```
+2. Unpack `actions-runner` into `/Users/ci/runners/<repo>`, copy `.path` and `.env` from the existing runner (so Homebrew's `python3`, `agy`, and `codex` are on `PATH`), and register as `ci`:
+
+   ```bash
+   sudo -u ci mkdir -p /Users/ci/runners/<repo>
+   # Extract the actions-runner-osx-arm64 tarball into /Users/ci/runners/<repo>
+   sudo -u ci cp /Users/ci/actions-runner/.path /Users/ci/runners/<repo>/.path
+   [ -f /Users/ci/actions-runner/.env ] && sudo -u ci cp /Users/ci/actions-runner/.env /Users/ci/runners/<repo>/.env
+   sudo -u ci bash -c "cd /Users/ci/runners/<repo> && ./config.sh \
+     --url https://github.com/meseer/<repo> --token '$TOKEN' \
+     --name <repo>-ci --labels self-hosted,macOS,ARM64,<repo>-ci --unattended"
+   ```
+
+3. Install a LaunchDaemon (copying the existing runner plist or using the template below) at `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` owned by `root:wheel` (`chmod 644`):
+
+   ```xml
+   <?xml version="1.0" encoding="UTF-8"?>
+   <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+   <plist version="1.0">
+   <dict>
+     <key>Label</key><string>gaffer.runner.<repo></string>
+     <key>UserName</key><string>ci</string>
+     <key>WorkingDirectory</key><string>/Users/ci/runners/<repo></string>
+     <key>ProgramArguments</key>
+     <array><string>/Users/ci/runners/<repo>/run.sh</string></array>
+     <key>RunAtLoad</key><true/>
+     <key>KeepAlive</key><true/>
+     <key>StandardOutPath</key><string>/Users/ci/runners/<repo>/stdout.log</string>
+     <key>StandardErrorPath</key><string>/Users/ci/runners/<repo>/stderr.log</string>
+   </dict>
+   </plist>
+   ```
+
+   Then bootstrap it:
+
+   ```bash
+   sudo launchctl bootstrap system /Library/LaunchDaemons/gaffer.runner.<repo>.plist
+   ```
+
+4. Optional (saves billed Actions minutes on private repos): set repository variable `REVIEW_RUNNER` to `["self-hosted","macOS","ARM64","<repo>-ci"]` so `Prepare` and `Verdict` also run on the Mac runner.
 
 ## 3. Optional repository customization
 
@@ -86,8 +118,9 @@ All customization is optional and read from `main`:
 - **`.github/review/instructions.md`** — Extra repo-specific guidance appended to `gaffer`'s base review prompt.
 - **`.github/review/prompt.md`** — Full prompt replacement (e.g. for repos like `pitchside` with their own numbered standards doc).
 - **`.github/review/tier.sh`** — Custom path → `high`/`normal`/`light` script (or pass `high_risk_globs` / `light_globs` inputs in `review.yml`).
+- **Opting in to Codex:** pass `backends: '["antigravity","claude","codex"]'` in `with:` (default is `["antigravity","claude"]`).
 - **Repository variables (no commit needed):**
-  - `REVIEW_BACKEND`: `auto` (default), `antigravity`, `codex`, or `claude`.
+  - `REVIEW_BACKEND`: `auto` (default), `antigravity`, `claude`, or `codex`.
   - `REVIEW_RUNNER` / `ANTIGRAVITY_RUNNER` / `CODEX_RUNNER` / `CLAUDE_RUNNER` / `REVIEW_RETRY_RUNNER`: JSON runner label arrays.
   - `CODEX_REVIEW_MODEL`: override Codex model across all tiers.
 - **Repository secret (optional):**
@@ -95,4 +128,4 @@ All customization is optional and read from `main`:
 
 ## Private vs public caller repositories
 
-While `meseer/gaffer` is private (with `access_level: "user"`), every **private** repository under `meseer` can call it with zero PATs. **Public** repositories (such as `monarch-uploader`) can adopt it once `meseer/gaffer` is made public.
+While `meseer/gaffer` is private (with `access_level: "user"`), every **private** repository under `meseer` can call it with zero PATs. **Public** repositories (such as `monarch-uploader`) can call it once `meseer/gaffer` is public. Self-hosted local reviewer jobs automatically skip fork PRs (`same_repo == true` guard).

@@ -26,6 +26,8 @@ outputs:
     value: ${{ steps.usage.outputs.line }}
   limited_until:
     value: ${{ steps.failure.outputs.limited_until }}
+  reason:
+    value: ${{ steps.failure.outputs.reason || steps.agy.outputs.reason || 'failed' }}
 
 runs:
   using: composite
@@ -47,6 +49,7 @@ runs:
         err="$RUNNER_TEMP/agy-execution-stderr.txt"
         gate="$RUNNER_TEMP/agy-readonly-gate.py"
         if ! command -v agy >/dev/null 2>&1; then
+          echo "reason=not installed" >> "$GITHUB_OUTPUT"
           jq -n '{status: "ERROR", error: "agy is not installed on this runner"}' > "$file"
           exit 1
         fi
@@ -116,6 +119,7 @@ runs:
         fi
         eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
         {
+          echo "reason=ok"
           echo "structured_output<<$eof"
           jq -c '.structured_output' "$file"
           echo "$eof"
@@ -145,6 +149,11 @@ runs:
             reset=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/limit.py" <<< "$message" || true)
           fi
           echo "limited_until=${reset:-0}" >> "$GITHUB_OUTPUT"
+          echo "reason=quota limit" >> "$GITHUB_OUTPUT"
+        elif grep -qiE 'not installed' <<< "$message"; then
+          echo "reason=not installed" >> "$GITHUB_OUTPUT"
+        else
+          echo "reason=failed" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Record usage and prune old transcripts

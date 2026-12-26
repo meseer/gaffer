@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for modules/review/post.sh using a local mock `gh` executable."""
 
+from __future__ import annotations
+
 import json
 import os
 import stat
@@ -77,16 +79,37 @@ class PostSh(unittest.TestCase):
         return res, calls
 
     def test_success_with_only_suggestions(self):
-        res, calls = self._run({
-            "verdict": "No blocking findings.",
-            "findings": [{"id": "F1", "label": "suggestion", "standard": "NONE", "title": "Rename", "status": "open"}],
-            "comment": "No blocking findings.",
-        })
+        res, calls = self._run(
+            {
+                "verdict": "No blocking findings.",
+                "findings": [{"id": "F1", "label": "suggestion", "standard": "NONE", "title": "Rename", "status": "open"}],
+                "comment": "No blocking findings.",
+            },
+            {"AUTHOR_PROVIDER": "claude", "REVIEWER_PROVIDER": "antigravity"},
+        )
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(len(calls), 2)
         self.assertIn("<!-- gaffer-review -->", calls[0]["body"])
         self.assertIn(f"<!-- gaffer-review-head: {HEAD} -->", calls[0]["body"])
+        self.assertNotIn("author: unknown", calls[0]["body"])
+        self.assertNotIn("same-provider", calls[0]["body"])
         self.assertIn("state=success", calls[1]["args"])
+
+    def test_footer_notes_unknown_author(self):
+        res, calls = self._run(
+            {"verdict": "Looks good.", "findings": [], "comment": "Looks good."},
+            {"AUTHOR_PROVIDER": "", "REVIEWER_PROVIDER": "antigravity"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("author: unknown", calls[0]["body"])
+
+    def test_footer_notes_same_provider_review(self):
+        res, calls = self._run(
+            {"verdict": "Looks good.", "findings": [], "comment": "Looks good."},
+            {"AUTHOR_PROVIDER": "antigravity", "REVIEWER_PROVIDER": "antigravity"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("same-provider review (author: antigravity)", calls[0]["body"])
 
     def test_failure_with_open_blocking_finding(self):
         res, calls = self._run({
@@ -98,9 +121,10 @@ class PostSh(unittest.TestCase):
         self.assertIn("state=failure", calls[1]["args"])
 
     def test_missing_result_sets_error_status(self):
-        res, calls = self._run(None, {"WHY": "provider failed"})
+        res, calls = self._run(None, {"WHY": "antigravity=quota limit, claude=no token"})
         self.assertEqual(res.returncode, 1)
         self.assertIn("<!-- gaffer-review-failed -->", calls[0]["body"])
+        self.assertIn("antigravity=quota limit, claude=no token", calls[0]["body"])
         self.assertIn("state=error", calls[1]["args"])
 
     def test_stale_head_does_not_post(self):

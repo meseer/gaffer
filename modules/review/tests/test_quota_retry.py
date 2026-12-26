@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for modules/providers/limit.py, modules/review/quota.py, and retry.py."""
 
+from __future__ import annotations
+
 import os
 import sys
 import unittest

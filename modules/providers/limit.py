@@ -9,6 +9,8 @@ wall-clock messages (`resets 11:50am (America/Vancouver)`, `resets Oct 7, 11am (
 Unrecognized or implausibly distant (>8 days) messages fall back to 1 hour from now.
 """
 
+from __future__ import annotations
+
 import json
 import re
 import sys

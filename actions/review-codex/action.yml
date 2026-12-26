@@ -24,6 +24,8 @@ outputs:
     value: ${{ steps.run.outputs.usage }}
   limited_until:
     value: ${{ steps.run.outputs.limited_until }}
+  reason:
+    value: ${{ steps.run.outputs.reason || 'failed' }}
 
 runs:
   using: composite
@@ -42,6 +44,7 @@ runs:
         set -euo pipefail
         export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
         if ! command -v codex >/dev/null 2>&1; then
+          echo "reason=not installed" >> "$GITHUB_OUTPUT"
           echo "::warning::codex is not installed on this runner"
           exit 1
         fi
@@ -84,8 +87,10 @@ runs:
             if printf '%s' "$failure" | grep -qiE 'usage.limit|rate.limit|quota|429'; then
               reset=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/codex_quota.py" reset 2>/dev/null || true)
               echo "limited_until=${reset:-0}" >> "$GITHUB_OUTPUT"
+              echo "reason=quota limit" >> "$GITHUB_OUTPUT"
               echo "::warning::Codex hit a usage or rate limit"
             else
+              echo "reason=failed" >> "$GITHUB_OUTPUT"
               echo "::warning::Codex review turn failed: $(printf '%s' "$failure" | head -c 500)"
             fi
             exit 1
@@ -93,6 +98,7 @@ runs:
         result=$(jq -ce 'select((.verdict|type)=="string" and (.findings|type)=="array" and (.comment|type)=="string")' verdict.json)
         eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
         {
+          echo "reason=ok"
           echo "result<<$eof"
           printf '%s\n' "$result"
           echo "$eof"

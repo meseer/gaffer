@@ -16,13 +16,13 @@ inputs:
   backends:
     description: JSON array of ordered provider backends
     required: false
-    default: '["antigravity","codex","claude"]'
+    default: '["antigravity","claude"]'
   backend_override:
     description: Force a single backend or use auto
     required: false
     default: auto
   exclude_author_provider:
-    description: Exclude the provider that authored the PR when another backend is available
+    description: Prefer a different provider than the PR author (demoting the author's provider to last resort)
     required: false
     default: 'true'
   codex_model_override:
@@ -55,8 +55,12 @@ outputs:
     value: ${{ steps.ctx.outputs.tier }}
   round:
     value: ${{ steps.ctx.outputs.round }}
+  same_repo:
+    value: ${{ steps.ctx.outputs.same_repo }}
   author_provider:
     value: ${{ steps.route.outputs.author_provider }}
+  demoted_provider:
+    value: ${{ steps.route.outputs.demoted_provider }}
   provider_order:
     value: ${{ steps.route.outputs.provider_order }}
   use_antigravity:
@@ -149,7 +153,8 @@ runs:
         OUT_DIR: ${{ inputs.out_dir }}
       run: |
         set -euo pipefail
-        python3 "$GITHUB_ACTION_PATH/../../modules/providers/author.py" < "$OUT_DIR/commits.json" >> "$GITHUB_OUTPUT"
+        python3 "$GITHUB_ACTION_PATH/../../modules/providers/author.py" \
+          --pr "$OUT_DIR/pr.json" < "$OUT_DIR/commits.json" >> "$GITHUB_OUTPUT"
 
     - name: Resolve models for tier
       id: models
@@ -178,7 +183,7 @@ runs:
         PY
         {
           printf 'Tier **%s**, author **%s**, providers `%s`, %s files.\n' \
-            "$TIER" "${AUTHOR_PROVIDER:-human/unknown}" "$PROVIDER_ORDER" "$(wc -l < "$OUT_DIR/files.txt" | tr -d ' ')"
+            "$TIER" "${AUTHOR_PROVIDER:-unknown}" "$PROVIDER_ORDER" "$(wc -l < "$OUT_DIR/files.txt" | tr -d ' ')"
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Recover provider cooldowns on rerun

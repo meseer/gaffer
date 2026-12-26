@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes review round inputs for one PR into an output directory and prints
-# number=, head=, tier= and round= lines for the caller.
+# number=, head=, tier=, round=, and same_repo= lines for the caller.
 #
 #   MARKER=gaffer-review TIER_SCRIPT=path/to/tier.sh \
 #     modules/review/context.sh <pr-number> <out-dir>
@@ -17,8 +17,17 @@ repo=${GITHUB_REPOSITORY:-$(git remote get-url origin | sed -E 's#\.git$##; s#.*
 
 mkdir -p "$out"
 
-gh api "repos/$repo/pulls/$number" --jq '{number, title, body, baseRefName: .base.ref,
-  headRefName: .head.ref, headRefOid: .head.sha, state: (.state | ascii_upcase)}' > "$out/pr.json"
+gh api "repos/$repo/pulls/$number" | jq --arg repo "$repo" '{
+  number,
+  title,
+  body,
+  baseRefName: .base.ref,
+  headRefName: .head.ref,
+  headRefOid: .head.sha,
+  labels: [(.labels // [])[].name],
+  sameRepo: ((.head.repo.full_name // "") == $repo),
+  state: (.state | ascii_upcase)
+}' > "$out/pr.json"
 if [ "$(jq -r .state "$out/pr.json")" != OPEN ]; then
   echo "PR #$number is not open." >&2
   exit 1
@@ -46,5 +55,9 @@ earlier=$(jq --arg owner "${repo%%/*}" --arg marker "$marker" '
 ' "$out/comments.json")
 echo $((earlier + 1)) > "$out/round.txt"
 
-printf 'number=%s\nhead=%s\ntier=%s\nround=%s\n' \
-  "$number" "$(jq -r .headRefOid "$out/pr.json")" "$(cat "$out/tier.txt")" "$(cat "$out/round.txt")"
+printf 'number=%s\nhead=%s\ntier=%s\nround=%s\nsame_repo=%s\n' \
+  "$number" \
+  "$(jq -r .headRefOid "$out/pr.json")" \
+  "$(cat "$out/tier.txt")" \
+  "$(cat "$out/round.txt")" \
+  "$(jq -r .sameRepo "$out/pr.json")"

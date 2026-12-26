@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Tests for modules/review/default-tier.sh."""
 
+from __future__ import annotations
+
 import os
 import subprocess
 import unittest
@@ -41,8 +43,10 @@ class DefaultTier(unittest.TestCase):
         ):
             self.assertEqual(classify(["README.md", "src/device.ts", path]), "high", path)
 
-    def test_custom_glob_overrides(self):
+    def test_custom_glob_overrides_beat_built_in_light_rules(self):
         self.assertEqual(classify(["src/queries.ts"], {"HIGH_RISK_GLOBS": "src/queries.ts"}), "high")
+        self.assertEqual(classify(["modules/review/prompt-base.md"], {"HIGH_RISK_GLOBS": "modules/*"}), "high")
+        self.assertEqual(classify(["test/isolation.test.ts"], {"HIGH_RISK_GLOBS": "test/isolation.test.ts"}), "high")
         self.assertEqual(classify(["generated/notes.txt"], {"LIGHT_GLOBS": "generated/*"}), "light")
 
 
