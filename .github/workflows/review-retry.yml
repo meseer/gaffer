@@ -1,0 +1,38 @@
+# Reusable 15-minute cooldown retry workflow (runs on a self-hosted runner
+# so 96 ticks/day bill zero GitHub-hosted Actions minutes).
+
+name: Gaffer Review Retry
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: JSON runner labels; defaults to vars.REVIEW_RETRY_RUNNER or self-hosted macOS ARM64
+        type: string
+        required: false
+        default: ''
+      status_context:
+        description: Commit status context name
+        type: string
+        required: false
+        default: review
+
+permissions:
+  contents: read
+
+jobs:
+  retry:
+    name: Retry
+    runs-on: ${{ fromJSON(inputs.runner || vars.REVIEW_RETRY_RUNNER || '["self-hosted", "macOS", "ARM64"]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      statuses: write
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: meseer/gaffer/actions/review-retry@v1
+        with:
+          status_context: ${{ inputs.status_context }}

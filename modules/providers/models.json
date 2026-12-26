@@ -1,0 +1,19 @@
+{
+  "review": {
+    "high": {
+      "antigravity": { "model": "gemini-4-neon-high" },
+      "codex": { "model": "gpt-6.3-astra", "effort": "medium" },
+      "claude": { "model": "opus", "effort": "high", "turns": 80 }
+    },
+    "normal": {
+      "antigravity": { "model": "gemini-4-neon-medium" },
+      "codex": { "model": "gpt-6.2-sol", "effort": "high" },
+      "claude": { "model": "opus", "effort": "medium", "turns": 50 }
+    },
+    "light": {
+      "antigravity": { "model": "gemini-helium-high" },
+      "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
+      "claude": { "model": "opus", "effort": "medium", "turns": 25 }
+    }
+  }
+}

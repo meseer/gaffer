@@ -1,0 +1,212 @@
+name: Gaffer Review Prepare
+description: Collect PR diff, round context, risk tier, adversarial provider order, and cooldown state.
+
+inputs:
+  number:
+    description: Pull request number
+    required: true
+  marker:
+    description: HTML comment marker prefix for review comments
+    required: false
+    default: gaffer-review
+  status_context:
+    description: GitHub commit status context name
+    required: false
+    default: review
+  backends:
+    description: JSON array of ordered provider backends
+    required: false
+    default: '["antigravity","claude"]'
+  backend_override:
+    description: Force a single backend or use auto
+    required: false
+    default: auto
+  exclude_author_provider:
+    description: Prefer a different provider than the PR author (demoting the author's provider to last resort)
+    required: false
+    default: 'true'
+  codex_model_override:
+    description: Optional Codex model override for all tiers
+    required: false
+    default: ''
+  high_risk_globs:
+    description: Optional newline-separated extra high-risk path globs
+    required: false
+    default: ''
+  light_globs:
+    description: Optional newline-separated extra light-tier path globs
+    required: false
+    default: ''
+  config_dir:
+    description: Directory containing checkout of caller repo default branch
+    required: false
+    default: config
+  out_dir:
+    description: Output directory for review context files
+    required: false
+    default: .
+
+outputs:
+  head:
+    value: ${{ steps.ctx.outputs.head }}
+  number:
+    value: ${{ steps.ctx.outputs.number }}
+  tier:
+    value: ${{ steps.ctx.outputs.tier }}
+  round:
+    value: ${{ steps.ctx.outputs.round }}
+  same_repo:
+    value: ${{ steps.ctx.outputs.same_repo }}
+  author_provider:
+    value: ${{ steps.route.outputs.author_provider }}
+  demoted_provider:
+    value: ${{ steps.route.outputs.demoted_provider }}
+  provider_order:
+    value: ${{ steps.route.outputs.provider_order }}
+  use_antigravity:
+    value: ${{ steps.route.outputs.use_antigravity }}
+  use_codex:
+    value: ${{ steps.route.outputs.use_codex }}
+  use_claude:
+    value: ${{ steps.route.outputs.use_claude }}
+  agy_model:
+    value: ${{ steps.models.outputs.agy_model }}
+  codex_model:
+    value: ${{ steps.models.outputs.codex_model }}
+  codex_effort:
+    value: ${{ steps.models.outputs.codex_effort }}
+  claude_model:
+    value: ${{ steps.models.outputs.claude_model }}
+  claude_effort:
+    value: ${{ steps.models.outputs.claude_effort }}
+  claude_turns:
+    value: ${{ steps.models.outputs.claude_turns }}
+  sleeping:
+    value: ${{ steps.quota.outputs.sleeping || '{}' }}
+  prior:
+    value: ${{ steps.quota.outputs.prior || '{}' }}
+  cloud_disabled:
+    value: ${{ steps.quota.outputs.cloud_disabled || 'false' }}
+  quota_count:
+    value: ${{ steps.quota.outputs.quota_count || '0' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Collect PR context, diff, and thread
+      id: ctx
+      shell: bash
+      env:
+        NUMBER: ${{ inputs.number }}
+        MARKER: ${{ inputs.marker }}
+        CONFIG_DIR: ${{ inputs.config_dir }}
+        OUT_DIR: ${{ inputs.out_dir }}
+        HIGH_RISK_GLOBS: ${{ inputs.high_risk_globs }}
+        LIGHT_GLOBS: ${{ inputs.light_globs }}
+      run: |
+        set -euo pipefail
+        modules="$GITHUB_ACTION_PATH/../../modules"
+        tier_script="$modules/review/default-tier.sh"
+        if [ -f "$CONFIG_DIR/.github/review/tier.sh" ]; then
+          tier_script="$CONFIG_DIR/.github/review/tier.sh"
+        fi
+        TIER_SCRIPT="$tier_script" bash "$modules/review/context.sh" "$NUMBER" "$OUT_DIR" | tee -a "$GITHUB_OUTPUT"
+
+        # Build the effective prompt and schema inside config/ so all reviewer jobs read one place.
+        mkdir -p "$CONFIG_DIR/.gaffer"
+        cp "$modules/review/schema.json" "$CONFIG_DIR/.gaffer/schema.json"
+        if [ -f "$CONFIG_DIR/.github/review/schema.json" ]; then
+          cp "$CONFIG_DIR/.github/review/schema.json" "$CONFIG_DIR/.gaffer/schema.json"
+        fi
+        if [ -f "$CONFIG_DIR/.github/review/prompt.md" ]; then
+          cp "$CONFIG_DIR/.github/review/prompt.md" "$CONFIG_DIR/.gaffer/prompt.md"
+        else
+          cp "$modules/review/prompt-base.md" "$CONFIG_DIR/.gaffer/prompt.md"
+          if [ -f "$CONFIG_DIR/.github/review/instructions.md" ]; then
+            printf '\n\n## Repository-specific instructions\n\n' >> "$CONFIG_DIR/.gaffer/prompt.md"
+            cat "$CONFIG_DIR/.github/review/instructions.md" >> "$CONFIG_DIR/.gaffer/prompt.md"
+          fi
+        fi
+
+        # Incremental diff since the last completed review round.
+        previous=$(jq -r --arg owner "${GITHUB_REPOSITORY%%/*}" --arg marker "$MARKER" '
+          [.[] | select(.user.login == "github-actions[bot]" or .user.login == $owner)
+           | select(.body | test("(?m)^<!-- " + $marker + " -->\\s*$"))
+           | .body | [scan("(?m)^<!-- " + $marker + "-head: ([0-9a-f]{40}) -->$")]
+           | last | .[0]] | last // empty
+        ' "$OUT_DIR/comments.json")
+        head=$(jq -r .headRefOid "$OUT_DIR/pr.json")
+        if [ -n "$previous" ]; then
+          git -C "$CONFIG_DIR" fetch --no-tags origin "$previous" "$head"
+          git -C "$CONFIG_DIR" diff --no-ext-diff --no-textconv "$previous" "$head" -- > "$OUT_DIR/review-round.diff"
+        else
+          printf 'First review, or no previous verdict with a recorded head.\n' > "$OUT_DIR/review-round.diff"
+        fi
+
+    - name: Plan adversarial provider order
+      id: route
+      shell: bash
+      env:
+        BACKENDS: ${{ inputs.backends }}
+        EXCLUDE_AUTHOR: ${{ inputs.exclude_author_provider }}
+        BACKEND_OVERRIDE: ${{ inputs.backend_override }}
+        OUT_DIR: ${{ inputs.out_dir }}
+      run: |
+        set -euo pipefail
+        python3 "$GITHUB_ACTION_PATH/../../modules/providers/author.py" \
+          --pr "$OUT_DIR/pr.json" < "$OUT_DIR/commits.json" >> "$GITHUB_OUTPUT"
+
+    - name: Resolve models for tier
+      id: models
+      shell: bash
+      env:
+        TIER: ${{ steps.ctx.outputs.tier }}
+        AUTHOR_PROVIDER: ${{ steps.route.outputs.author_provider }}
+        PROVIDER_ORDER: ${{ steps.route.outputs.provider_order }}
+        OUT_DIR: ${{ inputs.out_dir }}
+        CODEX_MODEL_OVERRIDE: ${{ inputs.codex_model_override }}
+      run: |
+        set -euo pipefail
+        models="$GITHUB_ACTION_PATH/../../modules/providers/models.json"
+        python3 - "$models" "$TIER" "$CODEX_MODEL_OVERRIDE" <<'PY' >> "$GITHUB_OUTPUT"
+        import json, sys
+        data = json.load(open(sys.argv[1]))["review"]
+        tier = sys.argv[2] if sys.argv[2] in data else "light"
+        spec = data[tier]
+        codex_override = sys.argv[3].strip()
+        print(f"agy_model={spec['antigravity']['model']}")
+        print(f"codex_model={codex_override or spec['codex']['model']}")
+        print(f"codex_effort={spec['codex']['effort']}")
+        print(f"claude_model={spec['claude']['model']}")
+        print(f"claude_effort={spec['claude']['effort']}")
+        print(f"claude_turns={spec['claude']['turns']}")
+        PY
+        {
+          printf 'Tier **%s**, author **%s**, providers `%s`, %s files.\n' \
+            "$TIER" "${AUTHOR_PROVIDER:-unknown}" "$PROVIDER_ORDER" "$(wc -l < "$OUT_DIR/files.txt" | tr -d ' ')"
+        } >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Recover provider cooldowns on rerun
+      id: quota
+      if: github.run_attempt > 1
+      shell: bash
+      env:
+        HEAD: ${{ steps.ctx.outputs.head }}
+        STATUS_CONTEXT: ${{ inputs.status_context }}
+        REVIEW_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/statuses?per_page=100" | \
+          python3 "$GITHUB_ACTION_PATH/../../modules/review/quota.py" prepare >> "$GITHUB_OUTPUT"
+
+    - name: Mark review in progress
+      shell: bash
+      env:
+        HEAD: ${{ steps.ctx.outputs.head }}
+        STATUS_CONTEXT: ${{ inputs.status_context }}
+      run: |
+        set -euo pipefail
+        gh api "repos/$GITHUB_REPOSITORY/statuses/$HEAD" \
+          -f state=pending -f context="$STATUS_CONTEXT" \
+          -f description="Review in progress" \
+          -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null

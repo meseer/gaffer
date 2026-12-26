@@ -1,0 +1,115 @@
+name: Gaffer Review with Claude Actions
+description: Run a read-only PR review using Claude Code in GitHub Actions.
+
+inputs:
+  model:
+    required: true
+  effort:
+    required: true
+  turns:
+    required: true
+  number:
+    required: true
+  head:
+    required: true
+  round:
+    required: true
+  tier:
+    required: true
+  claude_code_oauth_token:
+    required: true
+  github_token:
+    required: true
+  allow_fallback:
+    required: false
+    default: 'true'
+
+outputs:
+  result:
+    value: ${{ steps.claude.outputs.structured_output }}
+  model:
+    value: ${{ steps.usage.outputs.model }}
+  usage:
+    value: ${{ steps.usage.outputs.line }}
+  limited_until:
+    value: ${{ steps.why.outputs.limited_until }}
+  reason:
+    value: ${{ steps.claude.outputs.structured_output != '' && 'ok' || steps.why.outputs.reason || 'failed' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare JSON schema
+      id: prompt
+      shell: bash
+      run: |
+        {
+          echo 'schema<<EOF'
+          jq -c . .review-context/config/.gaffer/schema.json | sed "s/'/’/g"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Run Claude Code review
+      id: claude
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # main, 2026-12-21: Claude Code 2.1.354
+      with:
+        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
+        github_token: ${{ inputs.github_token }}
+        prompt: |
+          Review pull request #${{ inputs.number }} at
+          ${{ inputs.head }}: round ${{ inputs.round }},
+          tier ${{ inputs.tier }}.
+
+          Your instructions are in .review-context/config/.gaffer/prompt.md.
+          Read that file first and follow it exactly. Return your result in the
+          structured output; do not post anything to GitHub yourself.
+        claude_args: |
+          --model ${{ inputs.model }}
+          --effort ${{ inputs.effort }}
+          --max-turns ${{ inputs.turns }}
+          --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)"
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"
+          --json-schema '${{ steps.prompt.outputs.schema }}'
+
+    - name: Inspect failure for quota limits
+      id: why
+      if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+      shell: bash
+      run: |
+        file="$RUNNER_TEMP/claude-execution-output.json"
+        [ -f "$file" ] || exit 0
+        result=$(jq -c '[.[] | select(.type == "result")] | last | {subtype, is_error, result, errors, num_turns}' "$file")
+        echo "::warning::The Claude session ended with: $(printf '%s' "$result" | head -c 2000)"
+        message=$(jq -r 'select(.is_error == true) | .result // empty' <<< "$result")
+        if grep -qiE 'hit your .*limit|rate.limit|quota|429' <<< "$message"; then
+          reset=""
+          if grep -qiE 'reset_time|resets? ' <<< "$message"; then
+            reset=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/limit.py" <<< "$message" || true)
+          fi
+          echo "limited_until=${reset:-0}" >> "$GITHUB_OUTPUT"
+          echo "reason=quota limit" >> "$GITHUB_OUTPUT"
+        else
+          echo "reason=failed" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Record usage
+      id: usage
+      if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+      shell: bash
+      env:
+        FILE: ${{ steps.claude.outputs.execution_file }}
+      run: |
+        line=$(jq -r '
+          ([.[] | select(.type == "assistant" and .message.usage and ((.message.model // "") | startswith("<") | not))]
+            | unique_by(.message.id)
+            | map(.message.usage | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.output_tokens // 0))
+            | add // 0) as $uncached |
+          [.[] | select(.type == "result")] | last // {} |
+          "~$\(.total_cost_usd // 0 | . * 100 | round / 100) · \(.num_turns // "?") turns · " +
+          "\($uncached / 1000 | floor)k uncached · \((.duration_ms // 0) / 1000 | floor)s"
+        ' "$FILE" 2>/dev/null || echo "usage unavailable")
+        model=$(jq -r '[.[] | select(.type == "assistant") | .message.model // "" | select(startswith("claude-"))] | first // empty' "$FILE" 2>/dev/null || true)
+        echo "model=$model" >> "$GITHUB_OUTPUT"
+        echo "line=$line" >> "$GITHUB_OUTPUT"
+        echo "Usage: $line" >> "$GITHUB_STEP_SUMMARY"

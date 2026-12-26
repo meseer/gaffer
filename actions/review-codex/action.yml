@@ -1,0 +1,106 @@
+name: Gaffer Review with Codex
+description: Run a read-only sandboxed PR review using Codex CLI against a git archive snapshot.
+
+inputs:
+  model:
+    required: true
+  effort:
+    required: true
+  head:
+    required: true
+  source_dir:
+    required: false
+    default: codex-review-source
+  context_dir:
+    required: true
+  allow_fallback:
+    required: false
+    default: 'true'
+
+outputs:
+  result:
+    value: ${{ steps.run.outputs.result }}
+  usage:
+    value: ${{ steps.run.outputs.usage }}
+  limited_until:
+    value: ${{ steps.run.outputs.limited_until }}
+  reason:
+    value: ${{ steps.run.outputs.reason || 'failed' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Codex review
+      id: run
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        HEAD: ${{ inputs.head }}
+        SOURCE_DIR: ${{ inputs.source_dir }}
+        CONTEXT_DIR: ${{ inputs.context_dir }}
+      run: |
+        set -euo pipefail
+        export PATH="/opt/homebrew/bin:$HOME/.local/bin:$PATH"
+        if ! command -v codex >/dev/null 2>&1; then
+          echo "reason=not installed" >> "$GITHUB_OUTPUT"
+          echo "::warning::codex is not installed on this runner"
+          exit 1
+        fi
+        work=$(mktemp -d "$RUNNER_TEMP/codex-review.XXXXXX")
+        trap 'rm -rf "$work"' EXIT
+        cd "$work"
+        # Inspect an exported snapshot without .git metadata or PR hooks/config.
+        mkdir source
+        source_repo="$GITHUB_WORKSPACE/$SOURCE_DIR"
+        test "$(git -C "$source_repo" rev-parse HEAD)" = "$HEAD"
+        git -C "$source_repo" archive HEAD | tar -x -C source
+        jq '.properties.findings.items.required += ["resolution"]' \
+          "$CONTEXT_DIR/config/.gaffer/schema.json" > schema.json
+        {
+          cat "$CONTEXT_DIR/config/.gaffer/prompt.md"
+          echo ""
+          echo "The PR head is in ./source. The trusted review standard and round inputs follow."
+          while IFS= read -r f; do
+            printf '\n### %s\n\n' "${f#"$CONTEXT_DIR/config/"}"
+            cat "$f"
+          done < <(find "$CONTEXT_DIR/config" -type f \
+            ! -path '*/.git/*' ! -path '*/.gaffer/*' ! -path '*/.github/review/*' | LC_ALL=C sort)
+          for f in tier.txt round.txt pr.json files.txt thread.md diff.patch review-round.diff; do
+            printf '\n%s\n' "$f"
+            cat "$CONTEXT_DIR/$f"
+          done
+        } > prompt
+
+        codex --version
+        codex login status
+        codex -a never --disable hooks --disable plugins --disable remote_plugin --disable apps --disable multi_agent \
+          -c 'web_search="disabled"' -c 'default_permissions="review"' \
+          -c 'permissions.review.filesystem={":minimal"="read",":workspace_roots"="read","/opt/homebrew"="read"}' \
+          -c 'permissions.review.network.enabled=false' -c 'shell_environment_policy.inherit="none"' \
+          -c 'shell_environment_policy.set.PATH="/usr/bin:/bin:/opt/homebrew/bin"' \
+          -c "model_reasoning_effort=\"$EFFORT\"" exec --ignore-user-config --ignore-rules \
+          --skip-git-repo-check --ephemeral -m "$MODEL" --json \
+          --output-schema schema.json -o verdict.json - < prompt > events.jsonl || {
+            failure=$(jq -r 'select(.type=="turn.failed" or .type=="error") | .error.message // .message // empty' events.jsonl 2>/dev/null || true)
+            if printf '%s' "$failure" | grep -qiE 'usage.limit|rate.limit|quota|429'; then
+              reset=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/codex_quota.py" reset 2>/dev/null || true)
+              echo "limited_until=${reset:-0}" >> "$GITHUB_OUTPUT"
+              echo "reason=quota limit" >> "$GITHUB_OUTPUT"
+              echo "::warning::Codex hit a usage or rate limit"
+            else
+              echo "reason=failed" >> "$GITHUB_OUTPUT"
+              echo "::warning::Codex review turn failed: $(printf '%s' "$failure" | head -c 500)"
+            fi
+            exit 1
+          }
+        result=$(jq -ce 'select((.verdict|type)=="string" and (.findings|type)=="array" and (.comment|type)=="string")' verdict.json)
+        eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        {
+          echo "reason=ok"
+          echo "result<<$eof"
+          printf '%s\n' "$result"
+          echo "$eof"
+        } >> "$GITHUB_OUTPUT"
+        jq -rs '[.[]|select(.type=="turn.completed")|.usage] | last | "usage=\(.input_tokens // 0) input · \(.cached_input_tokens // 0) cached · \(.output_tokens // 0) output"' events.jsonl >> "$GITHUB_OUTPUT"
