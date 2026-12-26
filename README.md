@@ -38,6 +38,7 @@ permissions:
   pull-requests: write
   issues: write
   statuses: write
+  id-token: write
 
 jobs:
   review:

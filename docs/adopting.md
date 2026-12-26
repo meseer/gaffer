@@ -27,6 +27,7 @@ permissions:
   pull-requests: write
   issues: write
   statuses: write
+  id-token: write
 
 jobs:
   review:
@@ -50,6 +51,9 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write
+  statuses: write
+  pull-requests: read
 
 jobs:
   retry:

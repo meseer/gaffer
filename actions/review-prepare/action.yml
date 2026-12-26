@@ -156,6 +156,9 @@ runs:
       shell: bash
       env:
         TIER: ${{ steps.ctx.outputs.tier }}
+        AUTHOR_PROVIDER: ${{ steps.route.outputs.author_provider }}
+        PROVIDER_ORDER: ${{ steps.route.outputs.provider_order }}
+        OUT_DIR: ${{ inputs.out_dir }}
         CODEX_MODEL_OVERRIDE: ${{ inputs.codex_model_override }}
       run: |
         set -euo pipefail
@@ -174,7 +177,8 @@ runs:
         print(f"claude_turns={spec['claude']['turns']}")
         PY
         {
-          echo "Tier **${{ steps.ctx.outputs.tier }}**, author **${{ steps.route.outputs.author_provider || 'human/unknown' }}**, providers \`${{ steps.route.outputs.provider_order }}\`, $(wc -l < "${{ inputs.out_dir }}/files.txt") files."
+          printf 'Tier **%s**, author **%s**, providers `%s`, %s files.\n' \
+            "$TIER" "${AUTHOR_PROVIDER:-human/unknown}" "$PROVIDER_ORDER" "$(wc -l < "$OUT_DIR/files.txt" | tr -d ' ')"
         } >> "$GITHUB_STEP_SUMMARY"
 
     - name: Recover provider cooldowns on rerun

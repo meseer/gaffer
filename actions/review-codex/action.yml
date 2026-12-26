@@ -59,13 +59,11 @@ runs:
           cat "$CONTEXT_DIR/config/.gaffer/prompt.md"
           echo ""
           echo "The PR head is in ./source. The trusted review standard and round inputs follow."
-          for f in "$CONTEXT_DIR"/config/README.md "$CONTEXT_DIR"/config/AGENTS.md "$CONTEXT_DIR"/config/CLAUDE.md \
-                   "$CONTEXT_DIR"/config/docs/*.md "$CONTEXT_DIR"/config/*/AGENTS.md; do
-            if [ -f "$f" ]; then
-              printf '\n### %s\n\n' "${f#"$CONTEXT_DIR/config/"}"
-              cat "$f"
-            fi
-          done
+          while IFS= read -r f; do
+            printf '\n### %s\n\n' "${f#"$CONTEXT_DIR/config/"}"
+            cat "$f"
+          done < <(find "$CONTEXT_DIR/config" -type f \
+            ! -path '*/.git/*' ! -path '*/.gaffer/*' ! -path '*/.github/review/*' | LC_ALL=C sort)
           for f in tier.txt round.txt pr.json files.txt thread.md diff.patch review-round.diff; do
             printf '\n%s\n' "$f"
             cat "$CONTEXT_DIR/$f"
