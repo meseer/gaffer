@@ -1,0 +1,62 @@
+# `gaffer` CLI
+
+A zero-dependency Go CLI for onboarding repositories to `meseer/gaffer`, managing headless macOS self-hosted runners under the `ci` user, and verifying runner & repository health.
+
+## Install
+
+### From a local checkout (immediate)
+
+```bash
+cd /Users/mykhailo/projects/gaffer
+go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
+```
+
+### Via Homebrew (once `v1.0.0` is tagged, or `--HEAD`)
+
+```bash
+brew install --HEAD https://raw.githubusercontent.com/meseer/gaffer/main/Formula/gaffer.rb
+# Or from a Homebrew tap:
+# brew install meseer/tap/gaffer
+```
+
+## Commands
+
+### `gaffer onboard [owner/repo]`
+
+Guided single-command onboarding:
+1. Scaffolds thin `.github/workflows/review.yml`, `.github/workflows/review-retry.yml`, and `AGENTS.md` (optional `--with-config` for `.github/gaffer.yml`).
+2. Registers and bootstraps a headless macOS LaunchDaemon runner under `ci` (`gaffer runner add`).
+3. Checks `CLAUDE_CODE_OAUTH_TOKEN` presence on the repository and prints a `gaffer doctor` summary.
+
+Flags: `--dir`, `--ref v1` (or `v1.0.0-rc1`), `--with-config`, `--skip-runner`, `--skip-workflows`, `--allow-public`, `--yes`, `--dry-run`.
+
+### `gaffer enable [flags] <module>[,<module>...]`
+
+Writes thin caller workflow files (currently `review`) without overwriting customized files unless `--force` is passed:
+
+```bash
+gaffer enable review
+gaffer enable --ref v1.0.0-rc1 --with-config review
+```
+
+### `gaffer runner <add|list|remove|prune>`
+
+Manages headless macOS LaunchDaemon runners under `/Users/ci/runners/<repo>` and `/Library/LaunchDaemons/gaffer.runner.<repo>.plist`:
+
+```bash
+gaffer runner add meseer/fistful-api        # register, copy .path + runsvc.sh, bootstrap LaunchDaemon, set REVIEW_RUNNER
+gaffer runner add --dry-run meseer/gaffer   # preview steps and plist without modifying the Mac
+gaffer runner list                          # show all gaffer LaunchDaemons + GitHub online/busy status (no sudo needed)
+gaffer runner remove meseer/fistful-api     # unload daemon, unregister in GitHub, remove local dir
+gaffer runner prune --days 14               # prune old _diag logs and _work/_temp artifacts
+```
+
+Key macOS details handled automatically by `gaffer runner add`:
+- Downloads and SHA-256-verifies `actions-runner-osx-arm64` once into `/Users/ci/.cache/actions-runner/` (reused across all repos).
+- Refuses to attach a self-hosted runner to a **public** repository unless `--allow-public` is explicitly passed.
+- Runs `./config.sh` first, **then** copies `.path` (and `.env`) from `/Users/ci/actions-runner/` and installs `bin/runsvc.sh` as `runsvc.sh` so `gh`, Homebrew Python, `agy`, and `codex` are always on `PATH` under `launchd`.
+- Installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` with `UserName=ci`, `HOME=/Users/ci`, and `ACTIONS_RUNNER_SVC=1`, and sets `REVIEW_RUNNER` on private repos so `Prepare` and `Verdict` run free on your Mac.
+
+### `gaffer doctor [owner/repo]`
+
+Verifies `gh` auth, `ci` user, free disk space, LaunchDaemon runner status, and (for the target repo) visibility, registered runners, `REVIEW_RUNNER`, and `CLAUDE_CODE_OAUTH_TOKEN`.

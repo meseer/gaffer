@@ -2,7 +2,7 @@
 # Default zero-config risk tier classifier: prints high, normal, or light from
 # changed paths on stdin (one per line). Highest tier touched wins.
 #
-# Optional newline-separated glob overrides via env:
+# Optional newline-separated glob overrides via env (or `.github/gaffer.yml`):
 #   HIGH_RISK_GLOBS  extra fnmatch-style patterns forced to `high`
 #   LIGHT_GLOBS      extra fnmatch-style patterns kept at `light`
 #
@@ -40,23 +40,29 @@ while IFS= read -r path; do
   fi
 
   case "$path" in
-    # Always high: CI/CD workflows, reusable actions, database migrations.
-    .github/* | actions/* | *migrations*/* | *.sql)
+    # Always high: CI/CD workflows, reusable actions, database migrations, isolation tests.
+    .github/* | actions/* | *migrations*/* | *.sql | *isolation*)
       echo high
       exit 0 ;;
 
     # Light: documentation, markdown, tests, benchmarks (checked before broad
-    # name patterns like *auth* so test/auth.test.ts stays light).
+    # name patterns like *auth* or *key* so ordinary unit tests stay light).
     *.md | docs/* | */docs/* | \
     test/* | tests/* | */test/* | */tests/* | \
     *.test.* | *.spec.* | *_test.* | test_*.py | measure/*)
       ;;
 
-    # High: contracts, infra/deploy config, auth/crypto/session code, app manifests.
+    # Dependency lockfiles stay normal rather than tripping the *lock* encryption stem.
+    *.lock | *-lock.* | *lockfile*)
+      tier=normal ;;
+
+    # High: contracts, infra/deploy config, auth/crypto/access-control code, app manifests.
     *openapi*.yaml | *openapi*.yml | *openapi*.json | *.tsp | contract/* | \
     *wrangler*.json | *wrangler*.jsonc | *wrangler*.toml | \
     Dockerfile* | docker-compose* | terraform/* | *.tf | \
-    *auth* | *security* | *crypto* | *token* | *session* | *secret* | \
+    *auth* | *security* | *crypto* | *encrypt* | *decrypt* | *cipher* | \
+    *token* | *session* | *secret* | *key* | *lock* | *backup* | \
+    *invite* | *permission* | *policy* | *rls* | \
     scripts/deploy* | scripts/admin* | scripts/release* | admin/* | \
     *AndroidManifest.xml | *Info.plist | *.entitlements)
       echo high

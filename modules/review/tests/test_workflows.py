@@ -31,9 +31,10 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_default_backends_omit_codex(self):
         """F5: Codex is opt-in; default backends are Antigravity and Claude."""
-        for rel in (".github/workflows/review.yml", "actions/review-prepare/action.yml"):
+        for rel in ("modules/review/config.py", "modules/providers/author.py"):
             text = read(rel)
             self.assertIn("'[\"antigravity\",\"claude\"]'", text, rel)
+        self.assertIn(".github/gaffer.yml", read(".github/workflows/review.yml"))
 
     def test_caller_templates_do_not_use_secrets_inherit(self):
         """S3: Callers should pass CLAUDE_CODE_OAUTH_TOKEN explicitly, never secrets: inherit."""

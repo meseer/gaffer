@@ -14,9 +14,9 @@ inputs:
     required: false
     default: review
   backends:
-    description: JSON array of ordered provider backends
+    description: JSON array of ordered provider backends (empty falls back to .github/gaffer.yml or ["antigravity","claude"])
     required: false
-    default: '["antigravity","claude"]'
+    default: ''
   backend_override:
     description: Force a single backend or use auto
     required: false
@@ -103,14 +103,28 @@ runs:
         OUT_DIR: ${{ inputs.out_dir }}
         HIGH_RISK_GLOBS: ${{ inputs.high_risk_globs }}
         LIGHT_GLOBS: ${{ inputs.light_globs }}
+        BACKENDS_INPUT: ${{ inputs.backends }}
       run: |
         set -euo pipefail
         modules="$GITHUB_ACTION_PATH/../../modules"
+        # Merge optional `.github/gaffer.yml` from main with workflow inputs.
+        merged_cfg=$(
+          HIGH_RISK_GLOBS="$HIGH_RISK_GLOBS" \
+          LIGHT_GLOBS="$LIGHT_GLOBS" \
+          BACKENDS_INPUT="$BACKENDS_INPUT" \
+          python3 "$modules/review/config.py" "$CONFIG_DIR/.github/gaffer.yml"
+        )
+        HIGH_RISK_GLOBS=$(jq -r .high_risk_globs <<< "$merged_cfg")
+        LIGHT_GLOBS=$(jq -r .light_globs <<< "$merged_cfg")
+        BACKENDS_RESOLVED=$(jq -r .backends <<< "$merged_cfg")
+        echo "backends=$BACKENDS_RESOLVED" >> "$GITHUB_OUTPUT"
+
         tier_script="$modules/review/default-tier.sh"
         if [ -f "$CONFIG_DIR/.github/review/tier.sh" ]; then
           tier_script="$CONFIG_DIR/.github/review/tier.sh"
         fi
-        TIER_SCRIPT="$tier_script" bash "$modules/review/context.sh" "$NUMBER" "$OUT_DIR" | tee -a "$GITHUB_OUTPUT"
+        HIGH_RISK_GLOBS="$HIGH_RISK_GLOBS" LIGHT_GLOBS="$LIGHT_GLOBS" \
+          TIER_SCRIPT="$tier_script" bash "$modules/review/context.sh" "$NUMBER" "$OUT_DIR" | tee -a "$GITHUB_OUTPUT"
 
         # Build the effective prompt and schema inside config/ so all reviewer jobs read one place.
         mkdir -p "$CONFIG_DIR/.gaffer"
@@ -147,7 +161,7 @@ runs:
       id: route
       shell: bash
       env:
-        BACKENDS: ${{ inputs.backends }}
+        BACKENDS: ${{ steps.ctx.outputs.backends }}
         EXCLUDE_AUTHOR: ${{ inputs.exclude_author_provider }}
         BACKEND_OVERRIDE: ${{ inputs.backend_override }}
         OUT_DIR: ${{ inputs.out_dir }}

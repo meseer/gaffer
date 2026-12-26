@@ -28,7 +28,7 @@ class DefaultTier(unittest.TestCase):
         self.assertEqual(classify(["README.md", "docs/design.md", "test/auth.test.ts", "tests/unit/test_login.py"]), "light")
 
     def test_regular_source_files_are_normal(self):
-        self.assertEqual(classify(["src/device.ts", "client/http.ts", "README.md"]), "normal")
+        self.assertEqual(classify(["src/device.ts", "client/http.ts", "package-lock.json", "Cargo.lock", "README.md"]), "normal")
 
     def test_high_risk_paths_win_over_light_and_normal(self):
         for path in (
@@ -39,6 +39,11 @@ class DefaultTier(unittest.TestCase):
             "wrangler.jsonc",
             "admin/index.ts",
             "src/auth.ts",
+            "client/lock.ts",
+            "client/keys.ts",
+            "client/backup.ts",
+            "scripts/invite.ts",
+            "test/isolation.test.ts",
             "scripts/deploy.ts",
         ):
             self.assertEqual(classify(["README.md", "src/device.ts", path]), "high", path)
