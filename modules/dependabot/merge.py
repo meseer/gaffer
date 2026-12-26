@@ -41,12 +41,19 @@ DEPENDABOT_COMMIT = "dependabot[bot]"
 GREEN = frozenset({"SUCCESS", "SKIPPED", "NEUTRAL"})
 
 FIELDS = (
-    "number,title,state,isDraft,baseRefName,headRefName,author,headRefOid,mergeable,"
-    "commits,files,statusCheckRollup"
+    "number,title,state,isDraft,isCrossRepository,baseRefName,headRefName,author,"
+    "headRefOid,mergeable,commits,files,statusCheckRollup"
 )
 
-# "Bumps [x](url) from 1.2.1 to 1.2.2." and "Updates `x` from 5.0.2 to 6.4.1".
-VERSION_PAIR = re.compile(r"\bfrom (v?\d[\w.\-+]*?) to (v?\d[\w.\-+]*?)(?:\.?\s|\.?$)", re.M)
+# Any Dependabot update line (excluding group summary headers like "Bumps the actions group ...").
+UPDATE_HEADER = re.compile(
+    r"^\s*(?:Updates|Bumps)\s+(?!the\s+.+?\s+group\b)(.+)$",
+    re.M,
+)
+FROM_TO = re.compile(r"\bfrom\s+(\S+)\s+to\s+(\S+)")
+# Strict version token: e.g. 1.2.3, v1.2.3, 5.0.2-beta.1, or bare major 4 (not ^1.0, release-3, or commit SHA).
+STRICT_VERSION = re.compile(r"^v?\d+(?:\.\d+){0,3}(?:[-+][A-Za-z0-9._-]+)?$")
+COMMIT_HASH = re.compile(r"^[0-9a-fA-F]{7,40}$")
 
 
 def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any]]:
@@ -68,6 +75,7 @@ def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any
             raise ValueError(f"extra_rules[{idx}] must be an object")
         branch = item.get("branch")
         author = item.get("commit_author")
+        pr_author = item.get("pr_author", "")
         allowed = item.get("allowed_files")
         body = item.get("body", "")
         if not isinstance(branch, str) or not branch.strip():
@@ -80,6 +88,8 @@ def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any
         seen_branches.add(branch)
         if not isinstance(author, str) or not author.strip():
             raise ValueError(f"extra_rules[{idx}].commit_author must be a non-empty string")
+        if not isinstance(pr_author, str):
+            raise ValueError(f"extra_rules[{idx}].pr_author must be a string")
         if not isinstance(allowed, list) or not allowed or not all(isinstance(p, str) and p.strip() for p in allowed):
             raise ValueError(f"extra_rules[{idx}].allowed_files must be a non-empty list of file paths")
         if not isinstance(body, str):
@@ -87,6 +97,7 @@ def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any
         rules.append({
             "branch": branch,
             "commit_author": author.strip(),
+            "pr_author": pr_author.strip(),
             "allowed_files": tuple(p.strip() for p in allowed),
             "body": body.strip(),
         })
@@ -94,9 +105,18 @@ def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any
 
 
 def major_line(version: str) -> tuple[int, ...] | None:
-    """Return the breaking-change version prefix: (major,) or (0, minor) for 0.x."""
-    parts = re.findall(r"\d+", version.split("-")[0].split("+")[0])
-    if not parts:
+    """Return the breaking-change version prefix: (major,) or (0, minor) for 0.x.
+
+    Rejects commit hashes, range prefixes (^, ~), and non-numeric labels (release-3).
+    """
+    token = version.strip().strip("`")
+    if COMMIT_HASH.fullmatch(token):
+        return None
+    if not STRICT_VERSION.fullmatch(token):
+        return None
+    core = token.lstrip("v").split("-")[0].split("+")[0]
+    parts = core.split(".")
+    if not parts or not all(p.isdigit() for p in parts):
         return None
     major = int(parts[0])
     if major == 0:
@@ -109,10 +129,15 @@ def bump_problem(messages: list[str]) -> str | None:
     text = "\n".join(messages)
     if "update-type: version-update:semver-major" in text:
         return "a major version bump"
-    pairs = VERSION_PAIR.findall(text)
-    if not pairs:
+    lines = UPDATE_HEADER.findall(text)
+    if not lines:
         return "no version change it could read"
-    for old, new in pairs:
+    for line in lines:
+        m = FROM_TO.search(line)
+        if not m:
+            return f"an update line it could not read ({line.strip()})"
+        old = m.group(1).rstrip(".,;:")
+        new = m.group(2).rstrip(".,;:")
         a, b = major_line(old), major_line(new)
         if a is None or b is None:
             return f"a version it could not read ({old} to {new})"
@@ -158,7 +183,11 @@ def match_extra_rule(pr: dict[str, Any], extra_rules: list[dict[str, Any]]) -> d
 
 
 def extra_rule_problem(pr: dict[str, Any], rule: dict[str, Any]) -> str | None:
-    """Verify every commit and changed file strictly matches the extra rule."""
+    """Verify PR author (if pinned), every commit, and every changed file match the extra rule."""
+    if rule.get("pr_author"):
+        author_login = (pr.get("author") or {}).get("login")
+        if author_login != rule["pr_author"]:
+            return f"PR author {author_login!r} does not match required {rule['pr_author']!r}"
     commits = pr.get("commits") or []
     if not commits:
         return "it has no commits"
@@ -185,6 +214,8 @@ def verdict(
     """Return why this PR waits, or None when it is ready to merge."""
     if pr.get("state") != "OPEN":
         return f"it is {(pr.get('state') or '?').lower()}"
+    if pr.get("isCrossRepository") is not False:
+        return "it is from a fork (cross-repository)"
     rule = match_extra_rule(pr, extra_rules or [])
     author_login = (pr.get("author") or {}).get("login")
     if rule is None and author_login != DEPENDABOT_PR:
@@ -296,8 +327,8 @@ def main(argv: list[str]) -> int:
     if not args.dry_run and not merge_token:
         print(
             "::error::MERGE_TOKEN is empty: configure DEPENDABOT_MERGE_TOKEN (in both "
-            "Actions and Dependabot secrets) or GAFFER_APP_ID + GAFFER_APP_PRIVATE_KEY "
-            "with Contents, Pull requests, and Workflows write permissions."
+            "Actions and Dependabot secrets) or a dedicated merge GitHub App via "
+            "DEPENDABOT_APP_ID + DEPENDABOT_APP_PRIVATE_KEY."
         )
         return 1
 

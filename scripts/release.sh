@@ -63,17 +63,21 @@ import glob, os, re, sys
 
 worktree, tag = sys.argv[1], sys.argv[2]
 pattern = re.compile(r"(meseer/gaffer/actions/[a-z0-9_-]+)@[^\s\"']+")
-for rel in (".github/workflows/review.yml", ".github/workflows/review-retry.yml", ".github/workflows/steward.yml"):
-    path = os.path.join(worktree, rel)
+for path in sorted(glob.glob(os.path.join(worktree, ".github", "workflows", "*.yml"))):
     with open(path) as f:
         text = f.read()
     updated = pattern.sub(rf"\1@{tag}", text)
-    with open(path, "w") as f:
-        f.write(updated)
+    if updated != text:
+        with open(path, "w") as f:
+            f.write(updated)
+    # Fail closed if any internal action reference was not pinned to tag.
+    for match in re.finditer(r"meseer/gaffer/actions/[a-z0-9_-]+@([^\s\"']+)", updated):
+        if match.group(1) != tag:
+            raise SystemExit(f"{path}: unpinned internal action ref {match.group(0)}")
 PY
 
 if [ -n "$(git -C "$worktree" status --porcelain)" ]; then
-  git -C "$worktree" add .github/workflows/review.yml .github/workflows/review-retry.yml .github/workflows/steward.yml
+  git -C "$worktree" add .github/workflows/
   git -C "$worktree" commit -q -m "Release $tag (pin internal action refs to @$tag)"
 fi
 

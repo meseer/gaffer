@@ -60,6 +60,7 @@ SYNC_RULES = merge.parse_extra_rules(
     json.dumps([
         {
             "branch": "seed-sync/team-names",
+            "pr_author": "meseer",
             "commit_author": "github-actions[bot]",
             "allowed_files": [
                 "backend/migrations/seed_team_names.sql",
@@ -91,6 +92,7 @@ def pr(**overrides):
         "title": "Bump x",
         "state": "OPEN",
         "isDraft": False,
+        "isCrossRepository": False,
         "baseRefName": "main",
         "headRefName": "dependabot/npm_and_yarn/source-map-js-1.2.2",
         "author": {"login": "app/dependabot"},
@@ -132,6 +134,29 @@ class BumpTest(unittest.TestCase):
     def test_bare_majors_as_actions_write_them(self):
         self.assertIsNotNone(merge.bump_problem(["Updates `actions/checkout` from 4 to 7\n"]))
 
+    def test_subdirectory_suffix_passes(self):
+        self.assertIsNone(merge.bump_problem(["Bumps [foo](https://example.test) from 1.2.1 to 1.2.2 in /backend.\n"]))
+
+    def test_unreadable_version_beside_readable_one_holds(self):
+        mixed_label = "Updates `a` from 1.0.0 to 1.1.0\nUpdates `b` from release-3 to release-4\n"
+        self.assertIn("could not read", merge.bump_problem([mixed_label]) or "")
+
+        mixed_caret = "Updates `a` from 1.0.0 to 1.1.0\nUpdates `b` from ^1.0 to ^2.0\n"
+        self.assertIn("could not read", merge.bump_problem([mixed_caret]) or "")
+
+    def test_commit_hashes_are_rejected(self):
+        sha_short = "Updates `actions/checkout` from 3d3c42e to 3f5c822\n"
+        self.assertIn("could not read", merge.bump_problem([sha_short]) or "")
+
+        sha_full = (
+            "Bumps [actions/checkout](https://github.com/actions/checkout) from "
+            "3d3c42e5aac5ba805825da76410c181273ba90b1 to 3f5c8225aac5ba805825da76410c181273ba90b2.\n"
+        )
+        self.assertIn("could not read", merge.bump_problem([sha_full]) or "")
+
+    def test_update_line_without_from_to_holds(self):
+        self.assertIn("could not read", merge.bump_problem(["Updates `foo` to 2.0.0\n"]) or "")
+
 
 class VerdictTest(unittest.TestCase):
     def test_ready(self):
@@ -163,10 +188,12 @@ class VerdictTest(unittest.TestCase):
     def test_not_dependabots_pr(self):
         self.assertIsNotNone(merge.verdict(pr(author={"login": "meseer"})))
 
-    def test_draft_closed_conflicting_and_wrong_base(self):
+    def test_draft_closed_conflicting_fork_and_wrong_base(self):
         self.assertIsNotNone(merge.verdict(pr(isDraft=True)))
         self.assertIsNotNone(merge.verdict(pr(state="CLOSED")))
         self.assertIsNotNone(merge.verdict(pr(mergeable="CONFLICTING")))
+        self.assertIn("fork", merge.verdict(pr(isCrossRepository=True)) or "")
+        self.assertIn("fork", merge.verdict(pr(isCrossRepository=None)) or "")
         self.assertIn("targets", merge.verdict(pr(baseRefName="develop")) or "")
 
 
@@ -184,6 +211,13 @@ class ExtraRuleTest(unittest.TestCase):
 
     def test_ready(self):
         self.assertIsNone(merge.verdict(self.sync_pr(), extra_rules=SYNC_RULES))
+
+    def test_fork_or_wrong_pr_author_holds_extra_rule(self):
+        self.assertIn("fork", merge.verdict(self.sync_pr(isCrossRepository=True), extra_rules=SYNC_RULES) or "")
+        self.assertIn(
+            "PR author",
+            merge.verdict(self.sync_pr(author={"login": "stranger"}), extra_rules=SYNC_RULES) or "",
+        )
 
     def test_human_commit_or_extra_file_holds(self):
         commits = self.sync_pr()["commits"] + [

@@ -14,19 +14,19 @@ This creates `.github/workflows/dependabot-merge.yml`. Add your repository's CI 
 
 Every open Dependabot PR is re-evaluated from scratch on each run (`modules/dependabot/merge.py`). A PR merges **only** when all of these hold:
 
-1. Opened by `app/dependabot`, non-draft, open, targeting `base_branch` (default: repository default branch), and `mergeable == MERGEABLE`.
+1. Same-repository PR (`isCrossRepository == false` — fork PRs are always refused), opened by `app/dependabot`, non-draft, open, targeting `base_branch` (default: repository default branch), and `mergeable == MERGEABLE`.
 2. Every commit on the PR is authored exclusively by `dependabot[bot]` (if a person pushes a fix, they merge it themselves).
-3. Every version change in the commit messages is a minor or patch bump (`0.x` minor counts as major; `update-type: version-update:semver-major` is held; messages with no readable version pair are rejected).
+3. Every update line (`Updates ... from X to Y` / `Bumps ... from X to Y`) parses as a strict version pair (commit hashes, range prefixes like `^1.0`, and non-semver labels like `release-3` are rejected even alongside readable bumps), and every bump is minor or patch (`0.x` minor counts as major; `update-type: version-update:semver-major` is held).
 4. The required commit status context (`review` by default) is `SUCCESS`, and every other status context and check run on the head commit completed green (`SUCCESS`, `SKIPPED`, or `NEUTRAL`).
 5. Squash-merged with `--match-head-commit <headRefOid>`, so a commit pushed mid-run is never merged unreviewed.
-6. The reusable workflow never checks out PR code; it reads PR state with a read-only `GITHUB_TOKEN` and uses `MERGE_TOKEN` only for the `gh pr merge` call.
+6. The reusable workflow runs on isolated GitHub-hosted `ubuntu-latest` by default (unless `DEPENDABOT_MERGE_RUNNER` is explicitly set), never checks out PR code, reads PR state with a read-only `GITHUB_TOKEN`, and uses `MERGE_TOKEN` only for the `gh pr merge` call.
 
-## Merge token (PAT or GitHub App)
+## Merge token (per-repo PAT recommended)
 
 `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/*` (every GitHub Actions bump) and merges made with `GITHUB_TOKEN` do not trigger `push` workflows on `main`. Configure **either**:
 
-- **`DEPENDABOT_MERGE_TOKEN`** — a fine-grained PAT scoped to this repository with **Contents**, **Pull requests**, and **Workflows** set to Read and write. Store it in both **Actions** secrets and **Dependabot** secrets.
-- **`GAFFER_APP_ID` + `GAFFER_APP_PRIVATE_KEY`** — an existing `gaffer[bot]` GitHub App installation that has **Contents**, **Pull requests**, and **Workflows** set to Read and write (see [docs/github-app.md](github-app.md)). `dependabot-merge.yml` mints a short-lived least-privilege token with those three permissions when `DEPENDABOT_MERGE_TOKEN` is unset.
+- **`DEPENDABOT_MERGE_TOKEN` (recommended)** — a fine-grained PAT scoped to **this single repository** with **Contents**, **Pull requests**, and **Workflows** set to Read and write. Store it in both **Actions** secrets and **Dependabot** secrets. Keeping one token per repository limits blast radius if a secret is ever exposed.
+- **`DEPENDABOT_APP_ID` + `DEPENDABOT_APP_PRIVATE_KEY` (optional)** — a **dedicated** merge-only GitHub App with **Contents**, **Pull requests**, and **Workflows** write permissions. Do **not** grant `Contents: write` or `Workflows: write` to the shared `gaffer[bot]` review App (`GAFFER_APP_*`), whose private key is distributed across every reviewed repository.
 
 ## Extra bot-branch rules (optional)
 
@@ -41,6 +41,7 @@ jobs:
         [
           {
             "branch": "seed-sync/team-names",
+            "pr_author": "meseer",
             "commit_author": "github-actions[bot]",
             "allowed_files": [
               "backend/migrations/seed_team_names.sql",
@@ -51,4 +52,4 @@ jobs:
         ]
 ```
 
-Each extra rule enforces an exact head branch match (never equal to `base_branch`), exclusive commit authorship by `commit_author`, and changed files strictly within `allowed_files` — plus the same green `review`, CI checks, and `--match-head-commit` guarantees.
+Each extra rule enforces same-repository origin (`isCrossRepository == false`), an exact head branch match (never equal to `base_branch`), optional `pr_author` match, exclusive commit authorship by `commit_author`, and changed files strictly within `allowed_files` — plus the same green `review`, CI checks, and `--match-head-commit` guarantees.

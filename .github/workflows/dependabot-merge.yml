@@ -7,10 +7,11 @@
 #
 # Security boundary:
 #   - Never checks out PR code; runs gaffer's pinned merge.py directly.
+#   - Runs on isolated GitHub-hosted ubuntu-latest by default (never inherits REVIEW_RUNNER).
 #   - Reads PR state with read-only GITHUB_TOKEN.
-#   - Only the squash-merge itself uses MERGE_TOKEN (DEPENDABOT_MERGE_TOKEN PAT or
-#     least-privilege GAFFER_APP_* installation token with contents, pull-requests,
-#     and workflows write) pinned to headRefOid via --match-head-commit.
+#   - Only the squash-merge itself uses MERGE_TOKEN (per-repo DEPENDABOT_MERGE_TOKEN PAT
+#     or a dedicated merge-only GitHub App via DEPENDABOT_APP_ID / DEPENDABOT_APP_PRIVATE_KEY)
+#     pinned to headRefOid via --match-head-commit.
 
 name: Gaffer Dependabot Merge
 
@@ -18,7 +19,7 @@ on:
   workflow_call:
     inputs:
       runner:
-        description: JSON runner label; defaults to vars.DEPENDABOT_MERGE_RUNNER, vars.REVIEW_RUNNER, or "ubuntu-latest"
+        description: JSON runner label; defaults to vars.DEPENDABOT_MERGE_RUNNER or "ubuntu-latest"
         type: string
         required: false
         default: ''
@@ -44,13 +45,13 @@ on:
         default: false
     secrets:
       DEPENDABOT_MERGE_TOKEN:
-        description: Optional fine-grained PAT with Contents, Pull requests, and Workflows write (store in both Actions and Dependabot secrets)
+        description: Fine-grained PAT scoped to this repo with Contents, Pull requests, and Workflows write (store in both Actions and Dependabot secrets)
         required: false
-      GAFFER_APP_ID:
-        description: Optional GitHub App Client ID or App ID (alternative to DEPENDABOT_MERGE_TOKEN)
+      DEPENDABOT_APP_ID:
+        description: Optional dedicated merge-only GitHub App Client ID or App ID (keep separate from the read-only review App)
         required: false
-      GAFFER_APP_PRIVATE_KEY:
-        description: Optional GitHub App private key PEM (alternative to DEPENDABOT_MERGE_TOKEN)
+      DEPENDABOT_APP_PRIVATE_KEY:
+        description: Optional dedicated merge-only GitHub App private key PEM
         required: false
 
 permissions:
@@ -63,7 +64,7 @@ permissions:
 jobs:
   merge:
     name: Merge ready PRs
-    runs-on: ${{ fromJSON(inputs.runner || vars.DEPENDABOT_MERGE_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(inputs.runner || vars.DEPENDABOT_MERGE_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
@@ -74,8 +75,8 @@ jobs:
         if: ${{ !inputs.dry_run }}
         uses: meseer/gaffer/actions/github-token@v0
         with:
-          app_id: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.GAFFER_APP_ID || '' }}
-          private_key: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.GAFFER_APP_PRIVATE_KEY || '' }}
+          app_id: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.DEPENDABOT_APP_ID || '' }}
+          private_key: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.DEPENDABOT_APP_PRIVATE_KEY || '' }}
           fallback_token: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}
           permission_contents: write
           permission_pull_requests: write

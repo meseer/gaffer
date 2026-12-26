@@ -142,16 +142,53 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("github.token", step_block)
 
     def test_dependabot_merge_and_codeql_workflows_are_hardened(self):
-        """Dependabot merge uses read-only GITHUB_TOKEN, no PR checkout, and CodeQL pins SHA refs."""
+        """Dependabot merge uses read-only GITHUB_TOKEN, no PR checkout, ubuntu-latest default, separate merge App, and CodeQL pins SHA refs."""
         dep = read(".github/workflows/dependabot-merge.yml")
         self.assertNotIn("actions/checkout", dep)
         self.assertNotIn("secrets: inherit", dep)
+        self.assertNotIn("vars.REVIEW_RUNNER", dep)
+        self.assertNotIn("GAFFER_APP_PRIVATE_KEY", dep)
+        self.assertIn("DEPENDABOT_APP_PRIVATE_KEY", dep)
         self.assertIn("permission_workflows: write", dep)
         self.assertIn("actions/dependabot-merge@v0", dep)
 
         codeql = read(".github/workflows/codeql.yml")
         self.assertRegex(codeql, r"github/codeql-action/init@[0-9a-f]{40}")
         self.assertRegex(codeql, r"github/codeql-action/analyze@[0-9a-f]{40}")
+
+    def test_release_script_pins_every_workflow_internal_action_ref(self):
+        """F1: scripts/release.sh must pin meseer/gaffer/actions/* in EVERY workflow file, leaving zero @v0."""
+        import shutil
+        import subprocess
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = os.path.join(tmp, "repo")
+            os.makedirs(repo)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.email", "test@example.com"], check=True)
+            subprocess.run(["git", "-C", repo, "config", "user.name", "Test"], check=True)
+            shutil.copytree(os.path.join(ROOT, ".github", "workflows"), os.path.join(repo, ".github", "workflows"))
+            os.makedirs(os.path.join(repo, "scripts"), exist_ok=True)
+            shutil.copy2(os.path.join(ROOT, "scripts", "release.sh"), os.path.join(repo, "scripts", "release.sh"))
+            subprocess.run(["git", "-C", repo, "add", "."], check=True)
+            subprocess.run(["git", "-C", repo, "commit", "-q", "-m", "init"], check=True)
+
+            subprocess.run([os.path.join(repo, "scripts", "release.sh"), "v0.9.9-rc1"], cwd=repo, check=True)
+
+            wf_files = sorted(os.listdir(os.path.join(ROOT, ".github", "workflows")))
+            checked_refs = 0
+            for name in wf_files:
+                if not name.endswith(".yml"):
+                    continue
+                content = subprocess.check_output(
+                    ["git", "-C", repo, "show", f"v0.9.9-rc1:.github/workflows/{name}"],
+                    text=True,
+                )
+                for match in re.finditer(r"meseer/gaffer/actions/[a-z0-9_-]+@([^\s\"']+)", content):
+                    checked_refs += 1
+                    self.assertEqual(match.group(1), "v0.9.9-rc1", f"{name}: unpinned ref {match.group(0)}")
+            self.assertGreater(checked_refs, 0)
 
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
