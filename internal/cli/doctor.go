@@ -146,14 +146,12 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 	repo, repoErr := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if repoErr == nil && repo != "" {
 		fmt.Fprintf(a.Out, "\n%s\n", st.Bold("Repository: "+repo))
-		isPublic := false
 		if info, err := client.Repo(ctx, repo); err != nil {
 			check("repo access", err, "")
 		} else {
 			vis := "private"
 			if !info.Private {
 				vis = "public"
-				isPublic = true
 			}
 			check("repo visibility", nil, vis)
 		}
@@ -179,16 +177,6 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 			}
 		}
 
-		if isPublic && len(repoRunners) > 0 {
-			if policy, err := client.ForkPRApprovalPolicy(ctx, repo); err != nil {
-				check("fork PR approval", err, "")
-			} else if policy != "all_external_contributors" {
-				check("fork PR approval", fmt.Errorf("policy is %q, must be all_external_contributors on public repos with a self-hosted runner", policy), "")
-			} else {
-				check("fork PR approval", nil, policy)
-			}
-		}
-
 		if vars, err := client.Variables(ctx, repo); err == nil {
 			if v, exists := vars["REVIEW_RUNNER"]; exists {
 				if err := checkReviewRunnerMatch("REVIEW_RUNNER", v, repoRunners); err != nil {
@@ -196,19 +184,8 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 				} else {
 					check("REVIEW_RUNNER var", nil, v)
 				}
-			} else if vars["ANTIGRAVITY_RUNNER"] != "" || vars["CLAUDE_RUNNER"] != "" {
-				check("REVIEW_RUNNER var", nil, "unset (Prepare/Verdict on ubuntu-latest; model vars set)")
 			} else {
 				warn("REVIEW_RUNNER var", "unset (Prepare/Verdict will run on ubuntu-latest)")
-			}
-			for _, varName := range []string{"ANTIGRAVITY_RUNNER", "CLAUDE_RUNNER"} {
-				if v, exists := vars[varName]; exists {
-					if err := checkReviewRunnerMatch(varName, v, repoRunners); err != nil {
-						check(varName+" var", err, "")
-					} else {
-						check(varName+" var", nil, v)
-					}
-				}
 			}
 		}
 

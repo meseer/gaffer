@@ -110,19 +110,6 @@ func (c Client) Repo(ctx context.Context, repo string) (RepoInfo, error) {
 	return info, nil
 }
 
-// ForkPRApprovalPolicy returns the repository's Actions fork PR approval policy
-// (e.g. "all_external_contributors", "first_time_contributors", "first_time_contributors_new_to_github").
-func (c Client) ForkPRApprovalPolicy(ctx context.Context, repo string) (string, error) {
-	if _, _, err := ValidateRepo(repo); err != nil {
-		return "", err
-	}
-	out, err := c.Exec.Output(ctx, "gh", "api", "repos/"+repo+"/actions/permissions/fork-pr-contributor-approval", "--jq", ".approval_policy")
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(out), nil
-}
-
 func (c Client) RegistrationToken(ctx context.Context, repo string) (string, error) {
 	if _, _, err := ValidateRepo(repo); err != nil {
 		return "", err

@@ -15,9 +15,6 @@
   <dict>
     <key>HOME</key><string>{{.HomeDir}}</string>
     <key>ACTIONS_RUNNER_SVC</key><string>1</string>
-{{- if .HookJobStarted}}
-    <key>ACTIONS_RUNNER_HOOK_JOB_STARTED</key><string>{{.HookJobStarted}}</string>
-{{- end}}
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>

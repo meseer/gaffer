@@ -23,10 +23,9 @@ import (
 )
 
 const (
-	DefaultCIUser         = "ci"
-	LaunchDaemonsDir      = "/Library/LaunchDaemons"
-	PlistPrefix           = "gaffer.runner."
-	RejectForksScriptPath = "/usr/local/libexec/gaffer-reject-forks.sh"
+	DefaultCIUser    = "ci"
+	LaunchDaemonsDir = "/Library/LaunchDaemons"
+	PlistPrefix      = "gaffer.runner."
 )
 
 // AddOptions configures registering a headless macOS self-hosted runner.
@@ -35,9 +34,8 @@ type AddOptions struct {
 	CIUser          string
 	RunnerName      string
 	SourceRunnerDir string
-	SetReviewRunner *bool // nil = true for private repos, false for public repos
+	SetReviewRunner *bool // nil = true
 	NoPruneSchedule bool  // opt out of auto-installing the daily 04:30 disk prune LaunchDaemon
-	AllowPublic     bool
 	DryRun          bool
 	Out             io.Writer
 	HTTPClient      *http.Client
@@ -74,12 +72,11 @@ type ManagedRunner struct {
 
 // Manager operates macOS LaunchDaemon runners under the headless `ci` user.
 type Manager struct {
-	Exec                  executil.Runner
-	GH                    gh.Client
-	LaunchDaemonsDir      string
-	PruneScriptPath       string // optional override for tests
-	RejectForksScriptPath string // optional override for tests
-	Arch                  string
+	Exec             executil.Runner
+	GH               gh.Client
+	LaunchDaemonsDir string
+	PruneScriptPath  string // optional override for tests
+	Arch             string
 }
 
 func NewManager(execRunner executil.Runner) Manager {
@@ -96,13 +93,6 @@ func (m Manager) daemonsDir() string {
 		return m.LaunchDaemonsDir
 	}
 	return LaunchDaemonsDir
-}
-
-func (m Manager) rejectForksScriptDest() string {
-	if m.RejectForksScriptPath != "" {
-		return m.RejectForksScriptPath
-	}
-	return RejectForksScriptPath
 }
 
 func (m Manager) runnerArchName() (string, error) {
@@ -229,33 +219,18 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		runnerName = repoName + "-ci"
 	}
 
-	// 1. Check repo visibility (guard public repos!).
+	// 1. Check repo visibility (self-hosted runners are supported on private repos only).
 	repoInfo, err := m.GH.Repo(ctx, opts.Repo)
 	if err != nil {
 		return fmt.Errorf("inspect repository %s: %w", opts.Repo, err)
 	}
 	if !repoInfo.Private {
-		if !opts.AllowPublic {
-			return fmt.Errorf(
-				"refusing to attach a self-hosted runner to public repo %s without --allow-public.\n"+
-					"Public repos with self-hosted runners MUST enable:\n"+
-					"  Settings -> Actions -> General -> Require approval for all outside collaborators\n"+
-					"Once enabled, re-run with --allow-public",
-				opts.Repo,
-			)
-		}
-		policy, err := m.GH.ForkPRApprovalPolicy(ctx, opts.Repo)
-		if err != nil {
-			return fmt.Errorf("verify fork PR approval policy on public repo %s: %w", opts.Repo, err)
-		}
-		if policy != "all_external_contributors" {
-			return fmt.Errorf(
-				"refusing to attach a self-hosted runner to public repo %s: fork PR approval policy is %q, must be \"all_external_contributors\".\n"+
-					"Enable it first:\n"+
-					"  gh api -X PUT repos/%s/actions/permissions/fork-pr-contributor-approval -f approval_policy=all_external_contributors",
-				opts.Repo, policy, opts.Repo,
-			)
-		}
+		return fmt.Errorf(
+			"refusing to attach a self-hosted runner to public repo %s.\n"+
+				"Self-hosted runners on public repositories risk executing untrusted fork workflows as %q.\n"+
+				"Use GitHub-hosted Claude reviews instead: gaffer auth claude %s",
+			opts.Repo, ciUser, opts.Repo,
+		)
 	}
 
 	// 2. Verify ci user exists.
@@ -304,36 +279,21 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		}
 	}
 
-	hookJobStarted := ""
-	var rejectForksScript string
-	if !repoInfo.Private {
-		hookJobStarted = m.rejectForksScriptDest()
-		rejectForksScript, err = templates.Render("reject-forks.sh.tmpl", nil)
-		if err != nil {
-			return err
-		}
-	}
-
 	plistContent, err := templates.Render("launchdaemon.plist.tmpl", templates.LaunchDaemonData{
-		Repo:           opts.Repo,
-		RunnerName:     runnerName,
-		Label:          label,
-		UserName:       ciUser,
-		HomeDir:        ciHome,
-		WorkingDir:     runnerDir,
-		HookJobStarted: hookJobStarted,
+		Repo:       opts.Repo,
+		RunnerName: runnerName,
+		Label:      label,
+		UserName:   ciUser,
+		HomeDir:    ciHome,
+		WorkingDir: runnerDir,
 	})
 	if err != nil {
 		return err
 	}
 
-	setReviewRunner := repoInfo.Private
-	setPublicModelRunners := !repoInfo.Private
+	setReviewRunner := true
 	if opts.SetReviewRunner != nil {
 		setReviewRunner = *opts.SetReviewRunner
-		if !*opts.SetReviewRunner {
-			setPublicModelRunners = false
-		}
 	}
 
 	st := term.ForWriter(out)
@@ -357,14 +317,8 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		fmt.Fprintf(out, "%s Runner dir:        %s (owner=%s)\n", tag, runnerDir, ciUser)
 		fmt.Fprintf(out, "%s Runner labels:     %s\n", tag, strings.Join(labels, ","))
 		fmt.Fprintf(out, "%s LaunchDaemon:      %s\n", tag, plistPath)
-		if hookJobStarted != "" {
-			fmt.Fprintf(out, "%s Fork guard hook:   %s (root-owned ACTIONS_RUNNER_HOOK_JOB_STARTED)\n", tag, hookJobStarted)
-		}
 		fmt.Fprintf(out, "%s Daily disk prune:  %v (%s)\n", tag, installPrune, m.prunePlistPath())
 		fmt.Fprintf(out, "%s Set REVIEW_RUNNER: %v (after runner is online)\n", tag, setReviewRunner)
-		if setPublicModelRunners {
-			fmt.Fprintf(out, "%s Set model vars:    ANTIGRAVITY_RUNNER, CLAUDE_RUNNER (Prepare/Verdict stay on ubuntu-latest)\n", tag)
-		}
 		fmt.Fprintf(out, "\n%s\n%s", st.Dim("--- "+plistPath+" ---"), plistContent)
 		return nil
 	}
@@ -372,16 +326,9 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	sudoCommands := []string{
 		fmt.Sprintf("prepare and register %s (sudo -u %s ...)", runnerDir, ciUser),
 		fmt.Sprintf("copy .path/.env and runsvc.sh into %s (sudo -u %s cp ...)", runnerDir, ciUser),
-	}
-	if hookJobStarted != "" {
-		sudoCommands = append(sudoCommands,
-			fmt.Sprintf("install root-owned fork-rejection hook %s (sudo install -o root -g wheel -m 0755 ...)", hookJobStarted),
-		)
-	}
-	sudoCommands = append(sudoCommands,
 		fmt.Sprintf("install %s (sudo install -o root -g wheel -m 0644 ...)", plistPath),
 		fmt.Sprintf("load LaunchDaemon (sudo launchctl bootstrap system %s)", plistPath),
-	)
+	}
 	if installPrune {
 		sudoCommands = append(sudoCommands,
 			fmt.Sprintf("install daily 04:30 disk prune script (%s) and LaunchDaemon (%s)", m.pruneScriptDest(), m.prunePlistPath()),
@@ -489,22 +436,6 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		return fmt.Errorf("install runsvc.sh: %w", err)
 	}
 
-	// 8b. On public repos, install root-owned ACTIONS_RUNNER_HOOK_JOB_STARTED hook before bootstrapping.
-	if hookJobStarted != "" {
-		step("Installing root-owned fork-rejection hook %s...", hookJobStarted)
-		tmpHook, err := writeTempFile("gaffer-reject-forks-*.sh", rejectForksScript)
-		if err != nil {
-			return err
-		}
-		defer os.Remove(tmpHook)
-		if err := m.sudoRun(ctx, executil.RunOptions{}, "mkdir", "-p", filepath.Dir(hookJobStarted)); err != nil {
-			return fmt.Errorf("create %s: %w", filepath.Dir(hookJobStarted), err)
-		}
-		if err := m.sudoRun(ctx, executil.RunOptions{}, "install", "-o", "root", "-g", "wheel", "-m", "0755", tmpHook, hookJobStarted); err != nil {
-			return fmt.Errorf("install fork-rejection hook %s: %w", hookJobStarted, err)
-		}
-	}
-
 	// 9. Install LaunchDaemon plist, wait for any prior instance to bootout, and bootstrap it.
 	step("Installing LaunchDaemon %s...", plistPath)
 	tmpPlist, err := os.CreateTemp("", "gaffer-plist-*.plist")
@@ -578,20 +509,12 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		)
 	}
 
-	// 11. Runner is online: set REVIEW_RUNNER (private repos) or model-only runner vars (public repos).
+	// 11. Runner is online: set REVIEW_RUNNER if requested.
 	if setReviewRunner {
 		labelsJSON, _ := json.Marshal(labels)
 		step("Setting repo variable REVIEW_RUNNER=%s...", string(labelsJSON))
 		if err := m.GH.SetVariable(ctx, opts.Repo, "REVIEW_RUNNER", string(labelsJSON)); err != nil {
 			return fmt.Errorf("runner is online, but setting REVIEW_RUNNER failed: %w", err)
-		}
-	} else if setPublicModelRunners {
-		labelsJSON, _ := json.Marshal(labels)
-		for _, varName := range []string{"ANTIGRAVITY_RUNNER", "CLAUDE_RUNNER"} {
-			step("Setting repo variable %s=%s...", varName, string(labelsJSON))
-			if err := m.GH.SetVariable(ctx, opts.Repo, varName, string(labelsJSON)); err != nil {
-				return fmt.Errorf("runner is online, but setting %s failed: %w", varName, err)
-			}
 		}
 	}
 
@@ -758,20 +681,18 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 		}
 	}
 
-	// Step 3: Delete runner variables if they still hold the labels `add` wrote for this runner.
+	// Step 3: Delete REVIEW_RUNNER if it still holds the labels `add` wrote for this runner.
 	vars, err := m.GH.Variables(ctx, opts.Repo)
 	if err != nil {
 		return fmt.Errorf("read repository variables on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 	}
-	armJSON, _ := json.Marshal(RunnerLabels(runnerName, "arm64"))
-	x64JSON, _ := json.Marshal(RunnerLabels(runnerName, "amd64"))
-	for _, varName := range []string{"REVIEW_RUNNER", "ANTIGRAVITY_RUNNER", "CLAUDE_RUNNER"} {
-		if current, exists := vars[varName]; exists {
-			if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
-				fmt.Fprintf(out, "%s Deleting %s variable on %s...\n", st.Cyan("->"), varName, opts.Repo)
-				if err := m.GH.DeleteVariable(ctx, opts.Repo, varName); err != nil {
-					return fmt.Errorf("delete %s on %s (re-run `gaffer runner remove %s` once fixed): %w", varName, opts.Repo, opts.Repo, err)
-				}
+	if current, exists := vars["REVIEW_RUNNER"]; exists {
+		armJSON, _ := json.Marshal(RunnerLabels(runnerName, "arm64"))
+		x64JSON, _ := json.Marshal(RunnerLabels(runnerName, "amd64"))
+		if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
+			fmt.Fprintf(out, "%s Deleting REVIEW_RUNNER variable on %s...\n", st.Cyan("->"), opts.Repo)
+			if err := m.GH.DeleteVariable(ctx, opts.Repo, "REVIEW_RUNNER"); err != nil {
+				return fmt.Errorf("delete REVIEW_RUNNER on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 			}
 		}
 	}

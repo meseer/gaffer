@@ -24,7 +24,6 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	noPruneSchedule := fs.Bool("no-prune-schedule", false, "Do not auto-install the daily 04:30 disk prune LaunchDaemon")
 	noPlugins := fs.Bool("no-plugins", false, "Do not auto-install Claude Code / Antigravity status plugins")
 	withConfig := fs.Bool("with-config", false, "Also create starter .github/gaffer.yml")
-	allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
 	yes := fs.Bool("yes", false, "Accept default answers without prompting")
 	dryRun := fs.Bool("dry-run", false, "Preview all actions without changing files or system state")
 	if err := parseFlagsAnyOrder(fs, args); err != nil {
@@ -95,7 +94,6 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 				Repo:            repo,
 				CIUser:          *ciUser,
 				NoPruneSchedule: *noPruneSchedule,
-				AllowPublic:     *allowPublic,
 				DryRun:          *dryRun,
 				Out:             a.Out,
 			}); err != nil {

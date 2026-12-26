@@ -26,7 +26,6 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS user running the daemon")
 		name := fs.String("name", "", "Runner name (default: <repo>-ci)")
 		source := fs.String("source-runner", "", "Existing runner dir to copy .path/.env from (default: <ci-home>/actions-runner)")
-		allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
 		noSetVar := fs.Bool("no-set-review-runner", false, "Do not set the REVIEW_RUNNER repository variable")
 		noPruneSchedule := fs.Bool("no-prune-schedule", false, "Do not auto-install the daily 04:30 disk prune LaunchDaemon")
 		noPlugins := fs.Bool("no-plugins", false, "Do not auto-install Claude Code / Antigravity status plugins")
@@ -50,7 +49,6 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 			SourceRunnerDir: *source,
 			SetReviewRunner: setVar,
 			NoPruneSchedule: *noPruneSchedule,
-			AllowPublic:     *allowPublic,
 			DryRun:          *dryRun,
 			Out:             a.Out,
 		}); err != nil {

@@ -33,7 +33,7 @@ Guided single-command onboarding:
 2. Registers and bootstraps a headless macOS LaunchDaemon runner under `ci` (`gaffer runner add`).
 3. Checks `CLAUDE_CODE_OAUTH_TOKEN` presence on the repository and prints a `gaffer doctor` summary.
 
-Flags: `--dir`, `--ref v0` (or `v0.1.0-rc1`), `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--allow-public`, `--yes`, `--dry-run`.
+Flags: `--dir`, `--ref v0` (or `v0.1.0-rc1`), `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
 
 ### `gaffer enable [flags] <module>[,<module>...]`
 
@@ -62,9 +62,9 @@ gaffer runner prune --uninstall             # remove daily 04:30 LaunchDaemon
 
 Key macOS details handled automatically by `gaffer runner add`:
 - Downloads and SHA-256-verifies `actions-runner-osx-arm64` once into `/Users/ci/.cache/actions-runner/` (reused across all repos).
-- Refuses to attach a self-hosted runner to a **public** repository unless `--allow-public` is explicitly passed **and** the repository's Actions fork PR approval policy is `all_external_contributors`.
+- Refuses to attach a self-hosted runner to a **public** repository (use `gaffer auth claude <owner/repo>` for GitHub-hosted `ubuntu-latest` reviews instead).
 - Runs `./config.sh` first, **then** copies `.path` (and `.env`) from `/Users/ci/actions-runner/` and installs `bin/runsvc.sh` as `runsvc.sh` so `gh`, Homebrew Python, `agy`, and `codex` are always on `PATH` under `launchd`.
-- Installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` with `UserName=ci`, `HOME=/Users/ci`, and `ACTIONS_RUNNER_SVC=1`. On private repos it sets `REVIEW_RUNNER` so `Prepare`, `Verdict`, and model jobs all run on your Mac. On public repos (`--allow-public`) it also installs a root-owned pre-job hook (`/usr/local/libexec/gaffer-reject-forks.sh`, wired via `ACTIONS_RUNNER_HOOK_JOB_STARTED`) that aborts any fork-originated job before workflow steps run, leaves `REVIEW_RUNNER` unset (keeping `Prepare`/`Verdict` on `ubuntu-latest`), and sets `ANTIGRAVITY_RUNNER` + `CLAUDE_RUNNER`.
+- Installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist` with `UserName=ci`, `HOME=/Users/ci`, and `ACTIONS_RUNNER_SVC=1`, and sets `REVIEW_RUNNER` so `Prepare`, `Verdict`, and model jobs all run on your Mac.
 - Auto-installs (or updates) the daily 04:30 disk prune LaunchDaemon (`gaffer.prune`, root-owned `/usr/local/libexec/gaffer-ci-prune.sh`) unless `--no-prune-schedule` is passed, and installs embedded Claude Code / Antigravity status plugins unless `--no-plugins` is passed. If your Mac already has a separate 04:30 clean-up daemon for `~ci/actions-runner`, both target the same caches harmlessly and you can remove the older one.
 
 ### `gaffer plugins <install|status|uninstall>`

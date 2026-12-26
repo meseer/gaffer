@@ -79,7 +79,7 @@ func (f *fakeExec) Run(_ context.Context, opts executil.RunOptions, name string,
 	return nil
 }
 
-func TestAddRefusesPublicRepoWithoutFlag(t *testing.T) {
+func TestAddRefusesPublicRepo(t *testing.T) {
 	fx := &fakeExec{
 		outputs: map[string]string{
 			"gh api repos/meseer/monarch-uploader": `{"full_name":"meseer/monarch-uploader","private":false,"default_branch":"main"}`,
@@ -90,8 +90,8 @@ func TestAddRefusesPublicRepoWithoutFlag(t *testing.T) {
 		Repo: "meseer/monarch-uploader",
 		Out:  &bytes.Buffer{},
 	})
-	if err == nil || !strings.Contains(err.Error(), "--allow-public") {
-		t.Fatalf("expected --allow-public refusal error, got: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "refusing to attach a self-hosted runner to public repo") {
+		t.Fatalf("expected public repo refusal error, got: %v", err)
 	}
 }
 
@@ -544,116 +544,6 @@ func TestPruneReportsSkippedWhenJobRunning(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Prune skipped") {
 		t.Fatalf("F2: expected skipped notice, got:\n%s", out.String())
-	}
-}
-
-func TestAddPublicRepoRefusesWeakForkApprovalPolicy(t *testing.T) {
-	fx := &fakeExec{
-		outputs: map[string]string{
-			"gh api repos/meseer/gaffer": `{"full_name":"meseer/gaffer","private":false,"default_branch":"main"}`,
-			"gh api repos/meseer/gaffer/actions/permissions/fork-pr-contributor-approval --jq .approval_policy": "first_time_contributors\n",
-		},
-	}
-	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, Arch: "arm64"}
-	err := mgr.Add(context.Background(), AddOptions{
-		Repo:        "meseer/gaffer",
-		AllowPublic: true,
-		Out:         &bytes.Buffer{},
-	})
-	if err == nil || !strings.Contains(err.Error(), "all_external_contributors") {
-		t.Fatalf("F3: expected refusal on weak fork approval policy, got: %v", err)
-	}
-}
-
-func TestAddPublicRepoSetsModelRunnerVarsNotReviewRunner(t *testing.T) {
-	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
-	fx := &fakeExec{
-		outputs: map[string]string{
-			"gh api repos/meseer/gaffer": `{"full_name":"meseer/gaffer","private":false,"default_branch":"main"}`,
-			"gh api repos/meseer/gaffer/actions/permissions/fork-pr-contributor-approval --jq .approval_policy": "all_external_contributors\n",
-			"id ci": "uid=502(ci)",
-			"gh api repos/actions/runner/releases/latest": releaseJSON,
-			"gh api repos/meseer/gaffer/actions/runners":  `{"runners":[{"id":1,"name":"gaffer-ci","status":"online"}]}`,
-		},
-		errs: map[string]error{
-			"launchctl print system/gaffer.runner.gaffer": fmt.Errorf("not loaded"),
-			"launchctl print system/gaffer.prune":         fmt.Errorf("not loaded"),
-		},
-	}
-	daemonsDir := t.TempDir()
-	hookPath := filepath.Join(t.TempDir(), "gaffer-reject-forks.sh")
-	mgr := Manager{
-		Exec:                  fx,
-		GH:                    gh.Client{Exec: fx},
-		LaunchDaemonsDir:      daemonsDir,
-		RejectForksScriptPath: hookPath,
-		Arch:                  "arm64",
-	}
-	if err := mgr.Add(context.Background(), AddOptions{
-		Repo:            "meseer/gaffer",
-		AllowPublic:     true,
-		NoPruneSchedule: true,
-		Out:             &bytes.Buffer{},
-		OnlineTimeout:   time.Second,
-		PollInterval:    10 * time.Millisecond,
-	}); err != nil {
-		t.Fatalf("Add public repo failed: %v", err)
-	}
-	var setReview, setAgy, setClaude, installedHook bool
-	for _, cmd := range fx.runs {
-		switch {
-		case strings.Contains(cmd, "gh variable set REVIEW_RUNNER"):
-			setReview = true
-		case strings.Contains(cmd, "gh variable set ANTIGRAVITY_RUNNER"):
-			setAgy = true
-		case strings.Contains(cmd, "gh variable set CLAUDE_RUNNER"):
-			setClaude = true
-		case strings.Contains(cmd, "install -o root -g wheel -m 0755") && strings.Contains(cmd, hookPath):
-			installedHook = true
-		}
-	}
-	if setReview {
-		t.Errorf("public repo Add should NOT set REVIEW_RUNNER (Prepare/Verdict stay on ubuntu-latest)")
-	}
-	if !setAgy || !setClaude {
-		t.Errorf("public repo Add should set ANTIGRAVITY_RUNNER (%v) and CLAUDE_RUNNER (%v); runs:\n%s",
-			setAgy, setClaude, strings.Join(fx.runs, "\n"))
-	}
-	if !installedHook {
-		t.Errorf("F3: public repo Add should install root-owned fork-rejection hook %s; runs:\n%s",
-			hookPath, strings.Join(fx.runs, "\n"))
-	}
-
-	// Verify Remove cleans up ANTIGRAVITY_RUNNER and CLAUDE_RUNNER too.
-	plist := "<!-- gaffer-repo: meseer/gaffer -->\n<!-- gaffer-runner: gaffer-ci -->\n"
-	if err := os.WriteFile(filepath.Join(daemonsDir, "gaffer.runner.gaffer.plist"), []byte(plist), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	fxRem := &fakeExec{
-		outputs: map[string]string{
-			"gh variable list --repo meseer/gaffer --json name,value": `[{"name":"ANTIGRAVITY_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"gaffer-ci\"]"},{"name":"CLAUDE_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"gaffer-ci\"]"}]`,
-		},
-		errs: map[string]error{
-			"launchctl print system/gaffer.runner.gaffer":         fmt.Errorf("not loaded"),
-			"sudo -u ci test -f /Users/ci/runners/gaffer/.runner": fmt.Errorf("missing"),
-		},
-	}
-	mgrRem := Manager{Exec: fxRem, GH: gh.Client{Exec: fxRem}, LaunchDaemonsDir: daemonsDir, Arch: "arm64"}
-	if err := mgrRem.Remove(context.Background(), RemoveOptions{Repo: "meseer/gaffer", Out: &bytes.Buffer{}}); err != nil {
-		t.Fatalf("Remove public repo failed: %v", err)
-	}
-	var delAgy, delClaude bool
-	for _, cmd := range fxRem.runs {
-		if strings.Contains(cmd, "gh variable delete ANTIGRAVITY_RUNNER") {
-			delAgy = true
-		}
-		if strings.Contains(cmd, "gh variable delete CLAUDE_RUNNER") {
-			delClaude = true
-		}
-	}
-	if !delAgy || !delClaude {
-		t.Errorf("Remove should delete ANTIGRAVITY_RUNNER (%v) and CLAUDE_RUNNER (%v); runs:\n%s",
-			delAgy, delClaude, strings.Join(fxRem.runs, "\n"))
 	}
 }
 
