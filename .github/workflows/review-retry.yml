@@ -33,6 +33,6 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: meseer/gaffer/actions/review-retry@v0
+      - uses: meseer/gaffer/actions/review-retry@v0.1.0-rc1
         with:
           status_context: ${{ inputs.status_context }}

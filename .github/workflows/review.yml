@@ -148,7 +148,7 @@ jobs:
 
       - name: Prepare review context
         id: prep
-        uses: meseer/gaffer/actions/review-prepare@v0
+        uses: meseer/gaffer/actions/review-prepare@v0.1.0-rc1
         with:
           number: ${{ env.NUMBER }}
           marker: ${{ inputs.marker }}
@@ -220,7 +220,7 @@ jobs:
 
       - name: Review with Antigravity
         id: agy
-        uses: meseer/gaffer/actions/review-antigravity@v0
+        uses: meseer/gaffer/actions/review-antigravity@v0.1.0-rc1
         with:
           model: ${{ needs.context.outputs.agy_model }}
           number: ${{ needs.context.outputs.number }}
@@ -276,7 +276,7 @@ jobs:
       - name: Review with Claude
         id: claude
         if: steps.token.outputs.present == 'true'
-        uses: meseer/gaffer/actions/review-claude@v0
+        uses: meseer/gaffer/actions/review-claude@v0.1.0-rc1
         with:
           model: ${{ needs.context.outputs.claude_model }}
           effort: ${{ needs.context.outputs.claude_effort }}
@@ -323,7 +323,7 @@ jobs:
 
       - name: Review with Codex
         id: codex
-        uses: meseer/gaffer/actions/review-codex@v0
+        uses: meseer/gaffer/actions/review-codex@v0.1.0-rc1
         with:
           model: ${{ needs.context.outputs.codex_model }}
           effort: ${{ needs.context.outputs.codex_effort }}
@@ -378,7 +378,7 @@ jobs:
       - name: Fallback review with Antigravity
         id: agy
         if: needs.context.outputs.demoted_provider == 'antigravity'
-        uses: meseer/gaffer/actions/review-antigravity@v0
+        uses: meseer/gaffer/actions/review-antigravity@v0.1.0-rc1
         with:
           model: ${{ needs.context.outputs.agy_model }}
           number: ${{ needs.context.outputs.number }}
@@ -403,7 +403,7 @@ jobs:
       - name: Fallback review with Codex
         id: codex
         if: needs.context.outputs.demoted_provider == 'codex'
-        uses: meseer/gaffer/actions/review-codex@v0
+        uses: meseer/gaffer/actions/review-codex@v0.1.0-rc1
         with:
           model: ${{ needs.context.outputs.codex_model }}
           effort: ${{ needs.context.outputs.codex_effort }}
@@ -460,7 +460,7 @@ jobs:
       - name: Fallback review with Claude
         id: claude
         if: steps.token.outputs.present == 'true'
-        uses: meseer/gaffer/actions/review-claude@v0
+        uses: meseer/gaffer/actions/review-claude@v0.1.0-rc1
         with:
           model: ${{ needs.context.outputs.claude_model }}
           effort: ${{ needs.context.outputs.claude_effort }}
@@ -486,7 +486,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - name: Post verdict or record cooldown
-        uses: meseer/gaffer/actions/review-verdict@v0
+        uses: meseer/gaffer/actions/review-verdict@v0.1.0-rc1
         with:
           number: ${{ needs.context.outputs.number }}
           head: ${{ needs.context.outputs.head }}
