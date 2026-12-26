@@ -57,6 +57,8 @@ outputs:
     value: ${{ steps.ctx.outputs.round }}
   same_repo:
     value: ${{ steps.ctx.outputs.same_repo }}
+  avatar:
+    value: ${{ steps.ctx.outputs.avatar }}
   author_provider:
     value: ${{ steps.route.outputs.author_provider }}
   demoted_provider:
@@ -121,7 +123,9 @@ runs:
         HIGH_RISK_GLOBS=$(jq -r .high_risk_globs <<< "$merged_cfg")
         LIGHT_GLOBS=$(jq -r .light_globs <<< "$merged_cfg")
         BACKENDS_RESOLVED=$(jq -r .backends <<< "$merged_cfg")
+        AVATAR_MODE=$(jq -r .avatar <<< "$merged_cfg")
         echo "backends=$BACKENDS_RESOLVED" >> "$GITHUB_OUTPUT"
+        echo "avatar=$AVATAR_MODE" >> "$GITHUB_OUTPUT"
 
         tier_script="$modules/review/default-tier.sh"
         if [ -f "$CONFIG_DIR/.github/review/tier.sh" ]; then
@@ -146,14 +150,16 @@ runs:
           fi
         fi
 
-        # Incremental diff since the last completed review round.
+        # Incremental diff since the last completed review round (checks both legacy issue comments and PR reviews).
         bot_login="${GAFFER_BOT_LOGIN:-github-actions[bot]}"
-        previous=$(jq -r --arg owner "${GITHUB_REPOSITORY%%/*}" --arg bot "$bot_login" --arg marker "$MARKER" '
-          [.[] | select(.user.login == "github-actions[bot]" or .user.login == $bot or .user.login == $owner)
-           | select(.body | test("(?m)^<!-- " + $marker + " -->\\s*$"))
-           | .body | [scan("(?m)^<!-- " + $marker + "-head: ([0-9a-f]{40}) -->$")]
-           | last | .[0]] | last // empty
-        ' "$OUT_DIR/comments.json")
+        previous=$(jq -rs --arg owner "${GITHUB_REPOSITORY%%/*}" --arg bot "$bot_login" --arg marker "$MARKER" '
+          ((.[0] // []) + [(.[1] // [])[] | select((.submitted_at // "") != "")])
+          | sort_by(.submitted_at // .created_at // "")
+          | [.[] | select(.user.login == "github-actions[bot]" or .user.login == $bot or .user.login == $owner)
+             | select((.body // "") | test("(?m)^<!-- " + $marker + " -->\\s*$"))
+             | (.body // "") | [scan("(?m)^<!-- " + $marker + "-head: ([0-9a-f]{40}) -->$")]
+             | last | .[0]] | last // empty
+        ' "$OUT_DIR/comments.json" "$OUT_DIR/reviews.json")
         head=$(jq -r .headRefOid "$OUT_DIR/pr.json")
         if [ -n "$previous" ]; then
           git -C "$CONFIG_DIR" fetch --no-tags origin "$previous" "$head"

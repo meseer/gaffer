@@ -68,11 +68,13 @@ func (c AppCredentials) BotLogin() string {
 
 // CreateOptions controls the local manifest server and browser handoff.
 type CreateOptions struct {
-	Out            io.Writer
-	HTTPClient     *http.Client
-	Timeout        time.Duration // default: 5 minutes
-	OpenURL        func(ctx context.Context, rawURL string) error
-	RedirectToRepo bool // redirect browser directly to /apps/<slug>/installations/new after creation
+	Out             io.Writer
+	HTTPClient      *http.Client
+	Timeout         time.Duration // default: 5 minutes
+	OpenURL         func(ctx context.Context, rawURL string) error
+	RedirectToRepo  bool  // redirect browser directly to the App installation page after creation
+	InstallTargetID int64 // optional GitHub user/org ID for suggested_target_id
+	InstallRepoID   int64 // optional GitHub repo ID for repository_ids[] (pre-selects single repo)
 }
 
 var nonAppNameCharRe = regexp.MustCompile(`[^A-Za-z0-9 _-]+`)
@@ -90,12 +92,50 @@ func SanitizeAppName(raw string) string {
 	return s
 }
 
+// DefaultMergeAppName builds a descriptive per-repo Dependabot merge App name within GitHub's 34-char limit.
+func DefaultMergeAppName(owner, repoName string) string {
+	full := nonAppNameCharRe.ReplaceAllString(strings.TrimSpace(owner+"-gaffer-dependabot-"+repoName), "-")
+	full = strings.Trim(full, "-_ ")
+	if len(full) <= MaxAppNameLen && full != "" {
+		return full
+	}
+	return SanitizeAppName(owner + "-gaffer-dep-" + repoName)
+}
+
 // InstallURL returns the GitHub page where the user installs the newly created App.
 func InstallURL(host, slug string) string {
 	if host == "" {
 		host = DefaultGitHubHost
 	}
 	return fmt.Sprintf("https://%s/apps/%s/installations/new", host, url.PathEscape(slug))
+}
+
+// InstallURLForRepo returns a GitHub App installation URL pre-selecting the target account
+// and, when repoID > 0, pre-selecting only that single repository.
+func InstallURLForRepo(host, slug string, targetID, repoID int64) string {
+	if host == "" {
+		host = DefaultGitHubHost
+	}
+	if targetID > 0 && repoID > 0 {
+		return fmt.Sprintf("https://%s/apps/%s/installations/new/permissions?suggested_target_id=%d&repository_ids[]=%d",
+			host, url.PathEscape(slug), targetID, repoID)
+	}
+	if targetID > 0 {
+		return fmt.Sprintf("https://%s/apps/%s/installations/new/permissions?suggested_target_id=%d",
+			host, url.PathEscape(slug), targetID)
+	}
+	return InstallURL(host, slug)
+}
+
+// AppSettingsURL returns the GitHub settings page where the App owner can upload an avatar or manage settings.
+func AppSettingsURL(host, org, slug string) string {
+	if host == "" {
+		host = DefaultGitHubHost
+	}
+	if strings.TrimSpace(org) != "" {
+		return fmt.Sprintf("https://%s/organizations/%s/settings/apps/%s", host, url.PathEscape(org), url.PathEscape(slug))
+	}
+	return fmt.Sprintf("https://%s/settings/apps/%s", host, url.PathEscape(slug))
 }
 
 // PreFilledPATURL returns a GitHub fine-grained PAT creation URL with name, expiry,
@@ -256,7 +296,7 @@ func CreateViaManifest(ctx context.Context, spec ManifestSpec, opts CreateOption
 			finish(AppCredentials{}, convErr)
 			return
 		}
-		installURL := InstallURL(host, creds.Slug)
+		installURL := InstallURLForRepo(host, creds.Slug, opts.InstallTargetID, opts.InstallRepoID)
 		if opts.RedirectToRepo && creds.Slug != "" {
 			http.Redirect(w, r, installURL, http.StatusFound)
 		} else {

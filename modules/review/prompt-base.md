@@ -74,16 +74,19 @@ Keep them separate so design opinions don't block merges and bugs don't slip thr
 
 ## Writing a finding
 
-```text
-F1 — blocking (<rule/standard ID or NONE>): <what goes wrong>
-Where: <file>:<line>
-What happens: <concrete input or state, and the broken outcome>
-Why: <which invariant, contract, or safety property breaks>
-Fix: <smallest concrete change that removes the defect>
-```
+Populate every finding's structured fields in the JSON output (`file`, `line`, optional
+`start_line`, `what_happens`, `why`, `fix`)—`gaffer` renders the Markdown deterministically
+and posts findings inline on the exact diff lines automatically (never wrap findings in
+raw `text` code fences).
 
-Cite a standard ID if the repo has numbered standards (e.g. `docs/standards.md`);
-otherwise name the repo rule or use `NONE`.
+- **`file` / `line` / `start_line`:** Repo-relative path and 1-based line number in the
+  PR head commit (pick a line inside the PR diff hunk whenever possible so it renders
+  inline on the code). Use `""` / `0` if the finding is not tied to a specific line.
+- **`what_happens`:** Concrete input or state, and the broken outcome.
+- **`why`:** Which invariant, contract, or safety property breaks.
+- **`fix`:** Smallest concrete change that removes the defect.
+- **`standard`:** Cite a standard ID if the repo has numbered standards (e.g.
+  `docs/standards.md`); otherwise name the repo rule or use `NONE`.
 
 ## Rounds after the first
 
@@ -108,5 +111,6 @@ introduced each).
 
 Return JSON matching `schema.json`:
 - `verdict`: one plain-language line (e.g. `"No blocking findings."` or `"2 blocking findings: ..."`).
-- `findings`: structured array of every finding (including carried-forward `resolved` ones on later rounds).
-- `comment`: concise Markdown for the owner — verdict line first, earlier-round status list (on round 2+), open findings ranked by severity, `Compatibility` paragraph (on `high` tier). No praise, no PR summary, no filler.
+- `compatibility`: short **Compatibility** paragraph on `high` tier naming what existing callers/data/deployments see (even if nothing breaks); empty string on `normal`/`light`.
+- `findings`: structured array of every finding (including carried-forward `resolved` ones on later rounds), with `file`, `line`, `start_line`, `what_happens`, `why`, `fix`, and `resolution` populated clearly in plain Markdown prose (no code-fenced prose blocks).
+- `comment`: concise fallback Markdown summary (verdict + brief summary; `gaffer` formats the full comment and inline diff comments deterministically from `verdict`, `findings`, and `compatibility`). No praise, no PR summary, no filler.

@@ -137,11 +137,17 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 	creds := existing
 	if willCreate {
 		org := ""
-		if ownerType, err := client.OwnerType(ctx, owner); err == nil && strings.EqualFold(ownerType, "Organization") {
+		var targetID int64
+		if info, rErr := client.Repo(ctx, repo); rErr == nil {
+			targetID = info.Owner.ID
+			if strings.EqualFold(info.Owner.Type, "Organization") {
+				org = owner
+			}
+		} else if ownerType, err := client.OwnerType(ctx, owner); err == nil && strings.EqualFold(ownerType, "Organization") {
 			org = owner
 		}
 		fmt.Fprintf(a.Out, "%s Launching 1-click GitHub App creation for %s...\n", st.Cyan("->"), st.Bold(name))
-		fmt.Fprintf(a.Out, "   %s\n", st.Dim("Click 'Create GitHub App' in your browser, then install it on your repositories (one-time per account)."))
+		fmt.Fprintf(a.Out, "   %s\n", st.Dim("Click 'Create GitHub App' in your browser, then install it on 'All repositories' (one-time per account)."))
 		created, err := a.createGitHubApp(ctx, ghapp.ManifestSpec{
 			Name:         name,
 			HomepageURL:  "https://github.com/meseer/gaffer",
@@ -154,8 +160,9 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 				"actions":       "write",
 			},
 		}, ghapp.CreateOptions{
-			Out:            a.Out,
-			RedirectToRepo: true,
+			Out:             a.Out,
+			RedirectToRepo:  true,
+			InstallTargetID: targetID,
 			OpenURL: func(c context.Context, u string) error {
 				return ghapp.OpenBrowser(c, a.Exec, u)
 			},
@@ -168,10 +175,11 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 		}
 		creds = created
 		fmt.Fprintf(a.Out, "%s Created %s (%s) and saved in %s\n", st.Green("✓"), creds.BotLogin(), creds.Identifier(), store.Description())
-		fmt.Fprintf(a.Out, "   %s Complete installation in the browser tab (%s) — choose 'All repositories' or select repos.\n",
-			st.Dim("Next:"), ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
-		if creds.HTMLURL != "" {
-			fmt.Fprintf(a.Out, "   %s Upload a custom avatar at %s\n", st.Dim("Tip:"), creds.HTMLURL)
+		fmt.Fprintf(a.Out, "   %s Complete installation in the browser tab (%s) — choose 'All repositories'.\n",
+			st.Dim("Next:"), ghapp.InstallURLForRepo(ghapp.DefaultGitHubHost, creds.Slug, targetID, 0))
+		if creds.Slug != "" {
+			fmt.Fprintf(a.Out, "   %s GitHub's App API does not support setting avatars automatically. Pick one from https://github.com/meseer/gaffer/tree/main/assets/avatars and upload it at %s\n",
+				st.Dim("Avatar:"), ghapp.AppSettingsURL(ghapp.DefaultGitHubHost, org, creds.Slug))
 		}
 	} else {
 		fmt.Fprintf(a.Out, "%s Reusing saved review App %s from %s (pass --new to create another)\n", st.Cyan("->"), st.Bold(creds.BotLogin()), store.Description())
@@ -335,7 +343,7 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("auth dependabot", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Repository directory used to detect owner/repo")
-	appName := fs.String("name", "", "GitHub App name for the per-repo merge App (default: <owner>-merge-<repo>)")
+	appName := fs.String("name", "", "GitHub App name for the per-repo merge App (default: <owner>-gaffer-dependabot-<repo> or <owner>-gaffer-dep-<repo>)")
 	usePAT := fs.Bool("pat", false, "Use a per-repo fine-grained PAT (pre-filled GitHub URL) instead of a per-repo GitHub App")
 	fromStdin := fs.Bool("stdin", false, "Read DEPENDABOT_MERGE_TOKEN PAT directly from stdin")
 	dryRun := fs.Bool("dry-run", false, "Show planned actions without creating an App or setting secrets")
@@ -358,13 +366,13 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 
 	name := *appName
 	if name == "" {
-		name = ghapp.SanitizeAppName(owner + "-merge-" + repoName)
+		name = ghapp.DefaultMergeAppName(owner, repoName)
 	}
 	if *dryRun {
 		tag := st.Dim("[dry-run]")
 		fmt.Fprintf(a.Out, "%s Would launch 1-click GitHub App Manifest for single-repo merge App %q (contents:write, pull_requests:write, workflows:write)\n", tag, name)
 		fmt.Fprintf(a.Out, "%s Would store %s and %s on %s (private key kept in memory only, never written to disk)\n", tag, dependabotAppIDSecretName, dependabotAppKeySecretName, repo)
-		fmt.Fprintf(a.Out, "%s Would redirect browser to install the App ONLY on %s\n", tag, repo)
+		fmt.Fprintf(a.Out, "%s Would redirect browser to install the App pre-selected ONLY on %s\n", tag, repo)
 		return nil
 	}
 
@@ -377,13 +385,24 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 	existingDepSecrets, _ := client.DependabotSecretNames(ctx, repo)
 
 	org := ""
-	if ownerType, err := client.OwnerType(ctx, owner); err == nil && strings.EqualFold(ownerType, "Organization") {
+	var targetID, repoID int64
+	if info, rErr := client.Repo(ctx, repo); rErr == nil {
+		targetID = info.Owner.ID
+		repoID = info.ID
+		if strings.EqualFold(info.Owner.Type, "Organization") {
+			org = owner
+		}
+	} else if ownerType, err := client.OwnerType(ctx, owner); err == nil && strings.EqualFold(ownerType, "Organization") {
 		org = owner
 	}
 
 	fmt.Fprintf(a.Out, "%s Launching 1-click per-repo Dependabot merge App creation for %s (%s)...\n", st.Cyan("->"), st.Bold(repo), name)
 	fmt.Fprintf(a.Out, "   %s\n", st.Dim("1) Click 'Create GitHub App' in your browser."))
-	fmt.Fprintf(a.Out, "   %s\n", st.Dim("2) On the next page, select 'Only select repositories' -> "+repoName+" -> Install (keeps blast radius to 1 repo)."))
+	if targetID > 0 && repoID > 0 {
+		fmt.Fprintf(a.Out, "   %s\n", st.Dim("2) On the next page, '"+repoName+"' will be pre-selected — click Install (keeps blast radius to 1 repo)."))
+	} else {
+		fmt.Fprintf(a.Out, "   %s\n", st.Dim("2) On the next page, select 'Only select repositories' -> "+repoName+" -> Install (keeps blast radius to 1 repo)."))
+	}
 
 	creds, err := a.createGitHubApp(ctx, ghapp.ManifestSpec{
 		Name:         name,
@@ -395,8 +414,10 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 			"workflows":     "write",
 		},
 	}, ghapp.CreateOptions{
-		Out:            a.Out,
-		RedirectToRepo: true,
+		Out:             a.Out,
+		RedirectToRepo:  true,
+		InstallTargetID: targetID,
+		InstallRepoID:   repoID,
 		OpenURL: func(c context.Context, u string) error {
 			return ghapp.OpenBrowser(c, a.Exec, u)
 		},
@@ -414,7 +435,11 @@ func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.Out, "%s Configured per-repo merge App %s on %s (never expires, single-repo scope)\n", st.Green("✓"), creds.BotLogin(), repo)
 	fmt.Fprintf(a.Out, "   %s Finish installing the App ONLY on %s at: %s\n",
-		st.Dim("Install:"), repo, ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
+		st.Dim("Install:"), repo, ghapp.InstallURLForRepo(ghapp.DefaultGitHubHost, creds.Slug, targetID, repoID))
+	if creds.Slug != "" {
+		fmt.Fprintf(a.Out, "   %s GitHub's App API does not support setting avatars automatically. Pick one from https://github.com/meseer/gaffer/tree/main/assets/avatars and upload it at %s\n",
+			st.Dim("Avatar:"), ghapp.AppSettingsURL(ghapp.DefaultGitHubHost, org, creds.Slug))
+	}
 
 	// F1: warn if an older DEPENDABOT_MERGE_TOKEN PAT or pre-App caller workflow would shadow the new App.
 	if existingSecrets[dependabotMergeSecretName] || existingDepSecrets[dependabotMergeSecretName] {

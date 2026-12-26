@@ -7,6 +7,10 @@
       "type": "string",
       "description": "One line for the owner: the outcome in plain words."
     },
+    "compatibility": {
+      "type": "string",
+      "description": "Short compatibility & rollback summary (required on high tier, empty string otherwise)."
+    },
     "findings": {
       "type": "array",
       "items": {
@@ -19,13 +23,19 @@
           "standard": { "type": "string", "description": "A rule or standard ID from the repo's docs, or NONE." },
           "title": { "type": "string" },
           "status": { "type": "string", "enum": ["open", "resolved", "escalated"] },
-          "resolution": { "type": "string", "description": "How it was resolved, or why it is still open." }
+          "resolution": { "type": "string", "description": "How it was resolved, or why it is still open." },
+          "file": { "type": "string", "description": "Repo-relative file path for the finding, or empty string." },
+          "line": { "type": "integer", "description": "1-based right-side line number in PR head for inline diff comment, or 0." },
+          "start_line": { "type": "integer", "description": "Optional 1-based start line for a multi-line inline comment in the same hunk, or 0." },
+          "what_happens": { "type": "string", "description": "Concrete input or state, and the broken outcome." },
+          "why": { "type": "string", "description": "Which invariant, contract, or safety property breaks." },
+          "fix": { "type": "string", "description": "Smallest concrete change that removes the defect." }
         }
       }
     },
     "comment": {
       "type": "string",
-      "description": "The full review comment in Markdown."
+      "description": "Concise fallback Markdown summary (gaffer renders structured findings deterministically when populated)."
     }
   }
 }

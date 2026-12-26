@@ -56,3 +56,10 @@ gh variable set GAFFER_BOT_LOGIN --body "<app-slug>[bot]" --repo <owner/repo>
 - **AI model jobs (`Antigravity`, `Codex`, `Claude`) never receive the App key or installation token.**
 - Both `review` (`context.sh`, `review-prepare`) and `steward` (`sources/github.py`, `trackers/github.py`) trust comments from both `github-actions[bot]` and `<app-slug>[bot]` (`GAFFER_BOT_LOGIN`) so migrating an existing repository preserves full review and steward history.
 - When `GAFFER_APP_ID` or `GAFFER_APP_PRIVATE_KEY` is unset, every workflow falls back automatically to `GITHUB_TOKEN`.
+
+## Avatars
+
+Eight ready-made 512×512 avatars live in [`assets/avatars/`](../assets/avatars/) (4 film-gaffer mascots: `film-owl`, `film-bot`, `film-cat`, `film-lantern`; 4 football-gaffer mascots: `soccer-bulldog`, `soccer-owl`, `soccer-bot`, `soccer-fox`).
+
+- **GitHub App profile avatar:** Upload any of those images on your App's GitHub settings page (**Settings → Developer settings → GitHub Apps → your app → Display information**).
+- **Optional per-review mascot badge:** Set `review.avatar` in `.github/gaffer.yml` to `off` (default — single predictable App avatar), `by-model` (`claude` → `soccer-owl`, `antigravity` → `soccer-bot`, `codex` → `soccer-fox`), `random` (rotates across all 8 per review round), or any of the 8 named slugs.

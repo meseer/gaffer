@@ -283,7 +283,8 @@ func checkReviewRunnerMatch(varName, raw string, runners []gh.RunnerInfo) error 
 
 var (
 	validSections        = map[string]bool{"review": true, "steward": true, "linear": true}
-	validReviewKeys      = map[string]bool{"backends": true, "high_risk": true, "light": true}
+	validReviewKeys      = map[string]bool{"backends": true, "high_risk": true, "light": true, "avatar": true}
+	validReviewAvatars   = map[string]bool{"off": true, "by-model": true, "random": true, "film-owl": true, "film-bot": true, "film-cat": true, "film-lantern": true, "soccer-bulldog": true, "soccer-owl": true, "soccer-bot": true, "soccer-fox": true}
 	validStewardKeys     = map[string]bool{"tracker": true, "backend": true, "linear_team": true, "linear_project": true, "review_marker": true, "cloudflare_account": true, "cloudflare_api_script": true, "areas": true}
 	validStewardTrackers = map[string]bool{"auto": true, "github": true, "linear": true}
 	validStewardBackends = map[string]bool{"auto": true, "antigravity": true, "claude": true}
@@ -346,11 +347,17 @@ func ValidateGafferYML(text string) error {
 			return fmt.Errorf("line %d: multiline inline lists are not supported; use block list syntax", lineNo)
 		}
 		if val == "" {
+			if section == "review" && key == "avatar" {
+				return fmt.Errorf("line %d: review.avatar must be a scalar string, not a list", lineNo)
+			}
 			currentListKey = key
 			continue
 		}
 		currentListKey = ""
 		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+			if section == "review" && key == "avatar" {
+				return fmt.Errorf("line %d: review.avatar must be a scalar string, not a list", lineNo)
+			}
 			if section == "steward" && key != "areas" {
 				return fmt.Errorf("line %d: steward.%s must be a scalar string, not a list", lineNo, key)
 			}
@@ -365,7 +372,14 @@ func ValidateGafferYML(text string) error {
 			}
 			continue
 		}
-		if section == "review" && validReviewKeys[key] {
+		if section == "review" {
+			if key == "avatar" {
+				scalar := strings.ToLower(unquoteYAML(val))
+				if !validReviewAvatars[scalar] {
+					return fmt.Errorf("line %d: invalid review.avatar %q", lineNo, scalar)
+				}
+				continue
+			}
 			return fmt.Errorf("line %d: review.%s must be a list (got scalar %q)", lineNo, key, val)
 		}
 		if section == "steward" {

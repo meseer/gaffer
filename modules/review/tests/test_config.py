@@ -18,6 +18,7 @@ class GafferYmlConfig(unittest.TestCase):
             # Top comment
             review:
               backends: [antigravity, claude, codex] # opt-in codex
+              avatar: by-model
               high_risk:
                 - src/queries.ts
                 - "src/people.ts" # inline comment
@@ -29,6 +30,7 @@ class GafferYmlConfig(unittest.TestCase):
         """)
         parsed = config.parse_gaffer_yml(raw)
         self.assertEqual(parsed["review"]["backends"], ["antigravity", "claude", "codex"])
+        self.assertEqual(parsed["review"]["avatar"], "by-model")
         self.assertEqual(parsed["review"]["high_risk"], ["src/queries.ts", "src/people.ts"])
         self.assertEqual(parsed["review"]["light"], ["generated/*"])
         self.assertEqual(parsed["steward"]["areas"], ["auth"])
@@ -40,6 +42,9 @@ class GafferYmlConfig(unittest.TestCase):
             ("tabs", "review:\n\thigh_risk:\n\t  - a.ts\n", "line 2"),
             ("scalar backends", "review:\n  backends: claude\n", "line 2"),
             ("unknown backend", "review:\n  backends: [gemini]\n", "line 2"),
+            ("unknown avatar", "review:\n  avatar: pirate\n", "line 2"),
+            ("list avatar", "review:\n  avatar: [film-owl]\n", "line 2"),
+            ("block list avatar", "review:\n  avatar:\n    - film-owl\n", "line 2"),
             ("unknown section", "unknown:\n  foo: bar\n", "line 1"),
         )
         for label, raw, expected_line in cases:
@@ -73,6 +78,13 @@ class GafferYmlConfig(unittest.TestCase):
         self.assertEqual(merged["backends"], '["antigravity","claude"]')
         self.assertEqual(merged["high_risk_globs"], "")
         self.assertEqual(merged["light_globs"], "")
+        self.assertEqual(merged["avatar"], "off")
+
+    def test_merge_preserves_avatar_setting(self):
+        merged = config.merge_review_config({"review": {"avatar": "random"}})
+        self.assertEqual(merged["avatar"], "random")
+        merged_named = config.merge_review_config({"review": {"avatar": "soccer-owl"}})
+        self.assertEqual(merged_named["avatar"], "soccer-owl")
 
 
 if __name__ == "__main__":

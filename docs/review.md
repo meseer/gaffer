@@ -26,7 +26,9 @@
    - **Same-provider fallback:** If all cross-provider reviewers fail, lack tokens, or hit usage limits, the demoted author provider runs as a last resort so PRs aren't stranded, and `Verdict` marks the comment footer explicitly as `same-provider review (author: <provider>)`. When no author signal is present, the default order runs and the footer notes `author: unknown`.
 
 3. **Verdict (`actions/review-verdict`):**
-   - Posts one structured Markdown comment as `github-actions[bot]` with hidden round metadata (`<!-- gaffer-review -->`, head SHA, base64 findings payload).
+   - Renders every model's structured JSON deterministically via `modules/review/render.py` so reviews from Antigravity, Claude, and Codex share identical, crisp Markdown with clickable `file:line` links.
+   - Posts a native GitHub Pull Request Review (`POST /repos/{repo}/pulls/{n}/reviews`) attaching open findings inline to their exact diff lines whenever those lines appear in `diff.patch` (falling back cleanly to an expanded issue comment if the PR Review API rejects a payload).
+   - Embeds hidden round metadata (`<!-- gaffer-review -->`, head SHA, base64 findings payload) and optionally renders a 22×22 Gaffer mascot badge when `review.avatar` is configured in `.github/gaffer.yml` (`off`, `by-model`, `random`, or any of the 8 mascots in `assets/avatars/`).
    - Sets the `review` commit status: `success` when no `blocking`, `issue`, or `question` finding is open; `failure` when any is open; `pending` (with provider cooldown timestamps) if providers hit usage limits; `error` if no provider produced a verdict (including if recording cooldowns itself fails).
 
 ## Default risk tiers & models

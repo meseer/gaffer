@@ -54,6 +54,12 @@ inputs:
   claude_limited:
     required: false
     default: ''
+  diff_file:
+    required: false
+    default: ''
+  avatar:
+    required: false
+    default: 'off'
 
 runs:
   using: composite
@@ -73,6 +79,8 @@ runs:
         STATUS_CONTEXT: ${{ inputs.status_context }}
         USAGE: ${{ inputs.usage }}
         OUTPUT: ${{ inputs.output }}
+        DIFF_FILE: ${{ inputs.diff_file }}
+        AVATAR_MODE: ${{ inputs.avatar }}
       run: |
         set -euo pipefail
         printf '%s' "$OUTPUT" > result.json

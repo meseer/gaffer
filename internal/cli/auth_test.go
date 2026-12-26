@@ -169,11 +169,12 @@ func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 		outputs: map[string]string{
 			"gh secret list --repo meseer/fistful-api --json name":                  `[{"name":"DEPENDABOT_MERGE_TOKEN"}]`,
 			"gh secret list --app dependabot --repo meseer/fistful-api --json name": `[{"name":"DEPENDABOT_MERGE_TOKEN"}]`,
-			"gh api users/meseer --jq .type":                                        "User\n",
+			"gh api repos/meseer/fistful-api":                                       `{"id":9001,"full_name":"meseer/fistful-api","private":true,"default_branch":"main","owner":{"id":5001,"type":"User"}}`,
 		},
 	}
 	var outApp bytes.Buffer
 	var gotSpec ghapp.ManifestSpec
+	var gotOpts ghapp.CreateOptions
 	app := &App{
 		Version: "test",
 		HomeDir: home,
@@ -181,12 +182,13 @@ func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 		In:      strings.NewReader(""),
 		Out:     &outApp,
 		Err:     &bytes.Buffer{},
-		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, opts ghapp.CreateOptions) (ghapp.AppCredentials, error) {
 			gotSpec = spec
+			gotOpts = opts
 			return ghapp.AppCredentials{
 				ID:       777,
 				ClientID: "Iv23liMERGE123",
-				Slug:     "meseer-merge-fistful-api",
+				Slug:     "meseer-gaffer-dep-fistful-api",
 				PEM:      "-----BEGIN RSA PRIVATE KEY-----\nMERGE_KEY\n-----END RSA PRIVATE KEY-----\n",
 			}, nil
 		},
@@ -194,8 +196,17 @@ func TestAuthDependabotPerRepoAppAndPATFallback(t *testing.T) {
 	if err := app.Run(context.Background(), []string{"auth", "dependabot", "meseer/fistful-api"}); err != nil {
 		t.Fatalf("auth dependabot (App) failed: %v", err)
 	}
-	if gotSpec.Name != "meseer-merge-fistful-api" || gotSpec.Organization != "" || gotSpec.Permissions["workflows"] != "write" || gotSpec.Permissions["contents"] != "write" {
+	if gotSpec.Name != "meseer-gaffer-dep-fistful-api" || gotSpec.Organization != "" || gotSpec.Permissions["workflows"] != "write" || gotSpec.Permissions["contents"] != "write" {
 		t.Fatalf("unexpected merge App manifest spec: %+v", gotSpec)
+	}
+	if gotOpts.InstallTargetID != 5001 || gotOpts.InstallRepoID != 9001 {
+		t.Fatalf("expected pre-selected target/repo IDs (5001, 9001), got (%d, %d)", gotOpts.InstallTargetID, gotOpts.InstallRepoID)
+	}
+	if !strings.Contains(outApp.String(), "suggested_target_id=5001&repository_ids[]=9001") {
+		t.Fatalf("expected pre-scoped install URL in output:\n%s", outApp.String())
+	}
+	if !strings.Contains(outApp.String(), "https://github.com/settings/apps/meseer-gaffer-dep-fistful-api") {
+		t.Fatalf("expected direct App settings URL for avatar upload:\n%s", outApp.String())
 	}
 	// F1: warn when an existing DEPENDABOT_MERGE_TOKEN PAT shadows the newly configured merge App.
 	if !strings.Contains(outApp.String(), "gh secret delete DEPENDABOT_MERGE_TOKEN --repo meseer/fistful-api") ||
@@ -308,7 +319,7 @@ func TestAuthAppCreatesOnceAndReusesAcrossRepos(t *testing.T) {
 	fxOrg := &authStubExec{
 		outputs: map[string]string{
 			"gh secret list --repo acme/api --json name": `[]`,
-			"gh api users/acme --jq .type":               "Organization\n",
+			"gh api repos/acme/api":                      `{"id":8888,"full_name":"acme/api","private":true,"default_branch":"main","owner":{"id":4444,"type":"Organization"}}`,
 		},
 	}
 	var gotOrg string

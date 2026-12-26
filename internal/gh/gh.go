@@ -18,9 +18,14 @@ type Client struct {
 
 // RepoInfo describes a GitHub repository.
 type RepoInfo struct {
+	ID            int64  `json:"id"`
 	FullName      string `json:"full_name"`
 	Private       bool   `json:"private"`
 	DefaultBranch string `json:"default_branch"`
+	Owner         struct {
+		ID   int64  `json:"id"`
+		Type string `json:"type"`
+	} `json:"owner"`
 }
 
 // RunnerInfo describes a self-hosted runner registered on GitHub.

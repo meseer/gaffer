@@ -12,10 +12,13 @@
 set -euo pipefail
 
 : "${NUMBER:?}" "${HEAD:?}" "${TIER:?}" "${ROUND:?}" "${MODEL:?}"
+here=$(cd "$(dirname "$0")" && pwd)
 marker=${MARKER:-gaffer-review}
 status_context=${STATUS_CONTEXT:-review}
 author_provider=${AUTHOR_PROVIDER:-}
 reviewer_provider=${REVIEWER_PROVIDER:-}
+avatar_mode=${AVATAR_MODE:-off}
+diff_file=${DIFF_FILE:-}
 repo=${GITHUB_REPOSITORY:-$(git remote get-url origin | sed -E 's#\.git$##; s#.*[/:]([^/]+/[^/]+)$#\1#')}
 target=${TARGET_URL:-https://github.com/$repo/pull/$NUMBER}
 
@@ -26,13 +29,36 @@ if [ "$current" != "$HEAD" ]; then
   exit 0
 fi
 
-comment() {
+post_issue_comment() {
+  local file=$1
   if [ -n "${BODY_FILE:-}" ]; then
-    cp "$body" "$BODY_FILE"
+    cp "$file" "$BODY_FILE"
   else
-    url=$(gh api "repos/$repo/issues/$NUMBER/comments" -F body=@"$body" --jq .html_url)
+    url=$(gh api "repos/$repo/issues/$NUMBER/comments" -F body=@"$file" --jq .html_url)
     if [ -n "${POSTED:-}" ]; then echo "$url" > "$POSTED"; fi
   fi
+}
+
+post_pr_review() {
+  local payload_file=$1
+  local fallback_file=$2
+  if [ -n "${BODY_FILE:-}" ]; then
+    cp "$fallback_file" "$BODY_FILE"
+    if [ -n "${REVIEW_PAYLOAD_FILE:-}" ]; then
+      cp "$payload_file" "$REVIEW_PAYLOAD_FILE"
+    fi
+    return 0
+  fi
+  local err_file
+  err_file=$(mktemp)
+  if url=$(gh api --method POST "repos/$repo/pulls/$NUMBER/reviews" --input "$payload_file" --jq .html_url 2>"$err_file"); then
+    rm -f "$err_file"
+    if [ -n "${POSTED:-}" ]; then echo "$url" > "$POSTED"; fi
+    return 0
+  fi
+  echo "Warning: PR review API failed ($(cat "$err_file")); falling back to issue comment." >&2
+  rm -f "$err_file"
+  post_issue_comment "$fallback_file"
 }
 
 set_status() {
@@ -51,7 +77,9 @@ fi
 footer="<sub>Round $ROUND · $TIER tier · $MODEL · ${HEAD:0:7} · ${USAGE:-usage unavailable}${author_note}</sub>"
 head_line="<!-- ${marker}-head: $HEAD -->"
 body=$(mktemp)
-trap 'rm -f "$body"' EXIT
+review_json=$(mktemp)
+fallback_body=$(mktemp)
+trap 'rm -f "$body" "$review_json" "$fallback_body"' EXIT
 
 if [ -z "${RESULT:-}" ] || ! jq -e '(.verdict | type) == "string" and (.findings | type) == "array"
                                      and (.comment | type) == "string"' "$RESULT" >/dev/null 2>&1; then
@@ -75,13 +103,11 @@ if [ -z "${RESULT:-}" ] || ! jq -e '(.verdict | type) == "string" and (.findings
   printf '<!-- %s-failed -->\n\n%s\n\n%s\n%s\n' "$marker" \
     "The review did not finish ($why), so this PR has not been reviewed. $next_step" \
     "$footer" "$head_line" > "$body"
-  comment
+  post_issue_comment "$body"
   set_status error "The review did not finish"
   exit 1
 fi
 
-jq -r .comment "$RESULT" > "$body"
-printf '\n\n%s\n<!-- %s -->\n%s\n' "$footer" "$marker" "$head_line" >> "$body"
 # Portable base64 without line wraps (works on both GNU coreutils and macOS BSD base64).
 data=$(jq -c \
   --arg tier "$TIER" \
@@ -93,8 +119,23 @@ data=$(jq -c \
   '{tier: $tier, model: $model, head: $head, round: $round, author_provider: $author_provider, reviewer_provider: $reviewer_provider, verdict: .verdict, findings: .findings}' \
   "$RESULT" \
   | python3 -c 'import base64, sys; sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode("ascii"))')
-printf '<!-- %s-data: %s -->\n' "$marker" "$data" >> "$body"
-comment
+
+python3 "$here/render.py" \
+  --result "$RESULT" \
+  --diff "$diff_file" \
+  --repo "$repo" \
+  --head "$HEAD" \
+  --footer "$footer" \
+  --marker "$marker" \
+  --data-b64 "$data" \
+  --avatar "$avatar_mode" \
+  --reviewer-provider "$reviewer_provider" \
+  --number "$NUMBER" \
+  --round "$ROUND" \
+  --out-review "$review_json" \
+  --out-fallback "$fallback_body"
+
+post_pr_review "$review_json" "$fallback_body"
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   jq -r '"**\(.verdict)**"' "$RESULT" >> "$GITHUB_STEP_SUMMARY"
