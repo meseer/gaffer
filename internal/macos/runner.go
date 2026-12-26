@@ -35,6 +35,7 @@ type AddOptions struct {
 	RunnerName      string
 	SourceRunnerDir string
 	SetReviewRunner *bool // nil = true for private repos, false for public repos
+	NoPruneSchedule bool  // opt out of auto-installing the daily 04:30 disk prune LaunchDaemon
 	AllowPublic     bool
 	DryRun          bool
 	Out             io.Writer
@@ -75,6 +76,7 @@ type Manager struct {
 	Exec             executil.Runner
 	GH               gh.Client
 	LaunchDaemonsDir string
+	PruneScriptPath  string // optional override for tests
 	Arch             string
 }
 
@@ -301,6 +303,13 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		fmt.Fprintf(out, "%s %s\n", st.Cyan("->"), fmt.Sprintf(format, args...))
 	}
 
+	installPrune := !opts.NoPruneSchedule
+	if installPrune {
+		if exists, loaded := m.PruneScheduleStatus(ctx); exists && loaded {
+			installPrune = false
+		}
+	}
+
 	if opts.DryRun {
 		tag := st.Dim("[dry-run]")
 		fmt.Fprintf(out, "%s Repository:        %s (private=%v)\n", tag, opts.Repo, repoInfo.Private)
@@ -308,19 +317,26 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 		fmt.Fprintf(out, "%s Runner dir:        %s (owner=%s)\n", tag, runnerDir, ciUser)
 		fmt.Fprintf(out, "%s Runner labels:     %s\n", tag, strings.Join(labels, ","))
 		fmt.Fprintf(out, "%s LaunchDaemon:      %s\n", tag, plistPath)
+		fmt.Fprintf(out, "%s Daily disk prune:  %v (%s)\n", tag, installPrune, m.prunePlistPath())
 		fmt.Fprintf(out, "%s Set REVIEW_RUNNER: %v (after runner is online)\n", tag, setReviewRunner)
 		fmt.Fprintf(out, "\n%s\n%s", st.Dim("--- "+plistPath+" ---"), plistContent)
 		return nil
 	}
 
+	sudoCommands := []string{
+		fmt.Sprintf("prepare and register %s (sudo -u %s ...)", runnerDir, ciUser),
+		fmt.Sprintf("copy .path/.env and runsvc.sh into %s (sudo -u %s cp ...)", runnerDir, ciUser),
+		fmt.Sprintf("install %s (sudo install -o root -g wheel -m 0644 ...)", plistPath),
+		fmt.Sprintf("load LaunchDaemon (sudo launchctl bootstrap system %s)", plistPath),
+	}
+	if installPrune {
+		sudoCommands = append(sudoCommands,
+			fmt.Sprintf("install daily 04:30 disk prune script (%s) and LaunchDaemon (%s)", m.pruneScriptDest(), m.prunePlistPath()),
+		)
+	}
 	if err := m.authorizeSudo(ctx, out,
 		fmt.Sprintf("install and start the headless LaunchDaemon runner as user %q", ciUser),
-		[]string{
-			fmt.Sprintf("prepare and register %s (sudo -u %s ...)", runnerDir, ciUser),
-			fmt.Sprintf("copy .path/.env and runsvc.sh into %s (sudo -u %s cp ...)", runnerDir, ciUser),
-			fmt.Sprintf("install %s (sudo install -o root -g wheel -m 0644 ...)", plistPath),
-			fmt.Sprintf("load LaunchDaemon (sudo launchctl bootstrap system %s)", plistPath),
-		},
+		sudoCommands,
 	); err != nil {
 		return err
 	}
@@ -442,6 +458,18 @@ func (m Manager) Add(ctx context.Context, opts AddOptions) error {
 	}
 	if err := m.sudoRun(ctx, executil.RunOptions{}, "launchctl", "bootstrap", "system", plistPath); err != nil {
 		return fmt.Errorf("bootstrap LaunchDaemon %s: %w", label, err)
+	}
+
+	// 9b. Auto-install daily 04:30 disk prune daemon once per Mac (unless opted out).
+	if installPrune {
+		if err := m.InstallPruneSchedule(ctx, PruneScheduleOptions{
+			CIUser:       ciUser,
+			DiagDays:     14,
+			Out:          out,
+			SkipSudoAuth: true,
+		}); err != nil {
+			return fmt.Errorf("install daily prune schedule (pass --no-prune-schedule to skip): %w", err)
+		}
 	}
 
 	// 10. Wait for runner to come online in GitHub BEFORE setting REVIEW_RUNNER.
@@ -677,54 +705,6 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 		return fmt.Errorf("remove plist %s: %w", plistPath, err)
 	}
 	fmt.Fprintf(out, "%s Removed runner %s\n", st.Green("✓"), label)
-	return nil
-}
-
-// Prune removes old _diag logs across /Users/ci/runners/* without touching active job temp dirs.
-func (m Manager) Prune(ctx context.Context, opts PruneOptions) error {
-	out := opts.Out
-	if out == nil {
-		out = os.Stdout
-	}
-	ciUser := opts.CIUser
-	if ciUser == "" {
-		ciUser = DefaultCIUser
-	}
-	days := opts.Days
-	if days <= 0 {
-		days = 14
-	}
-	ciHome, err := m.HomeDir(ctx, ciUser)
-	if err != nil {
-		return err
-	}
-	runnersRoot := filepath.Join(ciHome, "runners")
-	st := term.ForWriter(out)
-	if opts.DryRun {
-		fmt.Fprintf(out, "%s Would prune _diag logs older than %d days under %s/*\n", st.Dim("[dry-run]"), days, runnersRoot)
-		return nil
-	}
-	if err := m.authorizeSudo(ctx, out,
-		fmt.Sprintf("prune _diag logs owned by user %q", ciUser),
-		[]string{
-			fmt.Sprintf("delete files older than %d days under %s/*/_diag (sudo -u %s find ...)", days, runnersRoot, ciUser),
-		},
-	); err != nil {
-		return err
-	}
-	script := fmt.Sprintf(`
-set -eu
-root="$1"
-[ -d "$root" ] || exit 0
-for dir in "$root"/*; do
-  [ -d "$dir/_diag" ] || continue
-  find "$dir/_diag" -type f -mtime +%d -delete 2>/dev/null || true
-done
-`, days)
-	if err := m.sudoRun(ctx, executil.RunOptions{}, "-u", ciUser, "sh", "-c", script, "_", runnersRoot); err != nil {
-		return err
-	}
-	fmt.Fprintf(out, "%s Pruned _diag logs older than %dd under %s\n", st.Green("✓"), days, runnersRoot)
 	return nil
 }
 

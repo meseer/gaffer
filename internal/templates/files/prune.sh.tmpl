@@ -1,0 +1,121 @@
+#!/bin/bash
+# Keeps the CI runner user's home lean: removes spent runner versions, old logs,
+# and oversized tool caches once a day. Never deletes active job workspaces.
+#
+#   gaffer-ci-prune.sh             delete, and append what went to prune.log
+#   gaffer-ci-prune.sh --dry-run   print what would go, delete nothing
+set -u
+
+CI_HOME="${CI_HOME:-{{.HomeDir}}}"
+LOG_DIR="$CI_HOME/.cache/gaffer"
+LOG="$LOG_DIR/prune.log"
+DIAG_DAYS="${DIAG_DAYS:-{{.DiagDays}}}"
+NPX_DAYS="${NPX_DAYS:-30}"
+CAP_MB="${CAP_MB:-1024}"
+
+dry_run=0
+[ "${1:-}" = "--dry-run" ] && dry_run=1
+
+if [ "$dry_run" = 0 ]; then
+    mkdir -p "$LOG_DIR"
+    if [ -f "$LOG" ]; then
+        tail -n 1000 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"
+    fi
+    exec >> "$LOG" 2>&1
+fi
+
+say() { printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
+
+remove() { # path, why
+    [ -e "$1" ] || [ -L "$1" ] || return 0
+    kb=$(du -sk "$1" 2>/dev/null | cut -f1)
+    kb=${kb:-0}
+    if [ "$dry_run" = 1 ]; then
+        say "would remove $1 ($((kb / 1024)) MB): $2"
+    elif rm -rf "$1"; then
+        say "removed $1 ($((kb / 1024)) MB): $2"
+    else
+        say "could not remove $1"
+    fi
+}
+
+# Older than a day, so nothing a self-update or recent job is writing right now.
+settled() { [ -n "$(find "$1" -maxdepth 0 -mtime +1 2>/dev/null)" ]; }
+
+# Never race a running CI job.
+if pgrep -qx Runner.Worker; then
+    say "a job is running; trying again tomorrow"
+    exit 0
+fi
+
+# Collect all gaffer runners ($CI_HOME/runners/*) plus legacy $CI_HOME/actions-runner if present.
+runner_dirs=()
+if [ -d "$CI_HOME/runners" ]; then
+    for d in "$CI_HOME/runners"/*; do
+        [ -d "$d" ] && runner_dirs+=("$d")
+    done
+fi
+if [ -d "$CI_HOME/actions-runner" ]; then
+    runner_dirs+=("$CI_HOME/actions-runner")
+fi
+
+for runner in "${runner_dirs[@]+"${runner_dirs[@]}"}"; do
+    # Spent runner versions no longer linked by bin or externals.
+    for kind in bin externals; do
+        [ -L "$runner/$kind" ] || continue
+        current=$(basename "$(readlink "$runner/$kind")")
+        [ -n "$current" ] || continue
+        for dir in "$runner/$kind".*; do
+            [ -d "$dir" ] || continue
+            [ "$(basename "$dir")" = "$current" ] && continue
+            settled "$dir" && remove "$dir" "runner version no longer linked from $kind"
+        done
+    done
+
+    # Self-update leftovers and stray installer tarballs.
+    for f in "$runner/_work/_update" "$runner/_work/_update.sh" "$runner"/actions-runner-*.tar.gz; do
+        [ -e "$f" ] && settled "$f" && remove "$f" "left over from installing or updating the runner"
+    done
+
+    # Runner job logs (_diag/*.log).
+    if [ -d "$runner/_diag" ]; then
+        n=$(find "$runner/_diag" -type f -name '*.log' -mtime +"$DIAG_DAYS" 2>/dev/null | wc -l | tr -d ' ')
+        if [ "${n:-0}" != 0 ]; then
+            if [ "$dry_run" = 1 ]; then
+                say "would remove $n runner logs older than $DIAG_DAYS days in $runner/_diag"
+            else
+                find "$runner/_diag" -type f -name '*.log' -mtime +"$DIAG_DAYS" -delete
+                say "removed $n runner logs older than $DIAG_DAYS days in $runner/_diag"
+            fi
+        fi
+    fi
+done
+
+# Keep only the newest cached actions-runner tarball under $CI_HOME/.cache/actions-runner.
+tar_cache="$CI_HOME/.cache/actions-runner"
+if [ -d "$tar_cache" ]; then
+    newest=$(ls -t "$tar_cache"/actions-runner-*.tar.gz 2>/dev/null | head -n 1 || true)
+    for f in "$tar_cache"/actions-runner-*.tar.gz; do
+        [ -e "$f" ] || continue
+        [ "$f" = "$newest" ] && continue
+        settled "$f" && remove "$f" "superseded cached actions-runner tarball"
+    done
+fi
+
+# npx keeps one folder per package it has run.
+if [ -d "$CI_HOME/.npm/_npx" ]; then
+    find "$CI_HOME/.npm/_npx" -mindepth 1 -maxdepth 1 -type d -mtime +"$NPX_DAYS" 2>/dev/null | while IFS= read -r d; do
+        remove "$d" "npx package installed more than $NPX_DAYS days ago"
+    done
+fi
+
+# npm, bun (used by claude-code-action), and Maven caches bounded by size.
+for cache in "$CI_HOME/.npm/_cacache" "$CI_HOME/.bun/install/cache" "$CI_HOME/.m2/repository"; do
+    [ -d "$cache" ] || continue
+    kb=$(du -sk "$cache" 2>/dev/null | cut -f1)
+    mb=$(( ${kb:-0} / 1024 ))
+    [ "${mb:-0}" -gt "$CAP_MB" ] && remove "$cache" "over $CAP_MB MB"
+done
+
+free=$(df -h "$CI_HOME" 2>/dev/null | awk 'NR == 2 { print $4 }')
+say "done; ${free:-unknown} free on the disk"

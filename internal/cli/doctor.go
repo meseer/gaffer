@@ -12,6 +12,7 @@ import (
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/macos"
+	"github.com/meseer/gaffer/internal/plugins"
 	"github.com/meseer/gaffer/internal/term"
 )
 
@@ -96,6 +97,34 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 			} else {
 				check("gaffer runners", nil, fmt.Sprintf("%d/%d online", online, len(runners)))
 			}
+		}
+	}
+
+	// 4b. Daily disk prune LaunchDaemon & TUI status plugins
+	if exists, loaded := mgr.PruneScheduleStatus(ctx); exists && loaded {
+		check("daily disk prune", nil, "scheduled (04:30 daily)")
+	} else if exists {
+		warn("daily disk prune", "plist installed but daemon not loaded (run `gaffer runner prune --install`)")
+	} else {
+		warn("daily disk prune", "not installed (run `gaffer runner prune --install`)")
+	}
+	if rep, err := plugins.Status(plugins.Options{HomeDir: a.HomeDir, Exec: a.Exec}); err == nil {
+		var missing []string
+		var installed []string
+		if rep.ClaudeInstalled {
+			installed = append(installed, "claude")
+		} else if rep.ClaudeDetected {
+			missing = append(missing, "claude")
+		}
+		if rep.AgyInstalled {
+			installed = append(installed, "agy")
+		} else if rep.AgyDetected {
+			missing = append(missing, "agy")
+		}
+		if len(missing) > 0 {
+			warn("TUI status plugins", fmt.Sprintf("missing: %s (run `gaffer plugins install`)", strings.Join(missing, ", ")))
+		} else if len(installed) > 0 {
+			check("TUI status plugins", nil, strings.Join(installed, ", "))
 		}
 	}
 

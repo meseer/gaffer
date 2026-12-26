@@ -20,6 +20,7 @@ type App struct {
 	Out              io.Writer
 	Err              io.Writer
 	LaunchDaemonsDir string // optional override for tests
+	HomeDir          string // optional override for tests
 }
 
 func NewApp(version string) *App {
@@ -52,6 +53,8 @@ func (a *App) Run(ctx context.Context, args []string) error {
 		return a.runEnable(ctx, args[1:])
 	case "runner":
 		return a.runRunner(ctx, args[1:])
+	case "plugins":
+		return a.runPlugins(ctx, args[1:])
 	case "auth":
 		return a.runAuth(ctx, args[1:])
 	case "doctor":
@@ -117,6 +120,7 @@ Commands:
   onboard [owner/repo]     Guided setup: scaffold workflows, register Mac runner, check secrets
   enable <modules>         Scaffold thin caller workflow files (review, steward)
   runner <subcommand>      Manage headless macOS runners (add, list, status, remove, prune)
+  plugins <subcommand>     Manage zero-token TUI status plugins (install, status, uninstall)
   auth claude [owner/repo] Guided browser setup for CLAUDE_CODE_OAUTH_TOKEN secret
   doctor [owner/repo]      Check gh auth, ci user, runners, disk space, and repo config
   version                  Print CLI version

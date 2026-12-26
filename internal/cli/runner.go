@@ -8,6 +8,7 @@ import (
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/macos"
+	"github.com/meseer/gaffer/internal/plugins"
 	"github.com/meseer/gaffer/internal/term"
 )
 
@@ -27,6 +28,8 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		source := fs.String("source-runner", "", "Existing runner dir to copy .path/.env from (default: <ci-home>/actions-runner)")
 		allowPublic := fs.Bool("allow-public", false, "Allow attaching a self-hosted runner to a public repository")
 		noSetVar := fs.Bool("no-set-review-runner", false, "Do not set the REVIEW_RUNNER repository variable")
+		noPruneSchedule := fs.Bool("no-prune-schedule", false, "Do not auto-install the daily 04:30 disk prune LaunchDaemon")
+		noPlugins := fs.Bool("no-plugins", false, "Do not auto-install Claude Code / Antigravity status plugins")
 		dryRun := fs.Bool("dry-run", false, "Show planned actions and plist without modifying the system")
 		if err := parseFlagsAnyOrder(fs, args[1:]); err != nil {
 			return err
@@ -40,16 +43,32 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 			v := false
 			setVar = &v
 		}
-		return mgr.Add(ctx, macos.AddOptions{
+		if err := mgr.Add(ctx, macos.AddOptions{
 			Repo:            repo,
 			CIUser:          *ciUser,
 			RunnerName:      *name,
 			SourceRunnerDir: *source,
 			SetReviewRunner: setVar,
+			NoPruneSchedule: *noPruneSchedule,
 			AllowPublic:     *allowPublic,
 			DryRun:          *dryRun,
 			Out:             a.Out,
-		})
+		}); err != nil {
+			return err
+		}
+		if !*noPlugins {
+			fmt.Fprintln(a.Out)
+			if err := plugins.Install(plugins.Options{
+				HomeDir: a.HomeDir,
+				DryRun:  *dryRun,
+				Out:     a.Out,
+				Exec:    a.Exec,
+			}); err != nil {
+				st := term.ForWriter(a.Out)
+				fmt.Fprintf(a.Out, "%s Status plugins skipped: %v\n", st.Yellow("!"), err)
+			}
+		}
+		return nil
 
 	case "list", "ls":
 		if len(args) > 1 {
@@ -125,12 +144,32 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		fs.SetOutput(a.Err)
 		ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS user")
 		days := fs.Int("days", 14, "Delete _diag logs older than N days")
-		dryRun := fs.Bool("dry-run", false, "Print planned prune without deleting files")
+		installSched := fs.Bool("install", false, "Install daily 04:30 LaunchDaemon disk prune job (gaffer.prune)")
+		uninstallSched := fs.Bool("uninstall", false, "Unload and remove the daily disk prune LaunchDaemon")
+		dryRun := fs.Bool("dry-run", false, "Preview prune actions without deleting files or modifying LaunchDaemons")
 		if err := parseFlagsAnyOrder(fs, args[1:]); err != nil {
 			return err
 		}
 		if len(fs.Args()) > 0 {
 			return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+		}
+		if *installSched && *uninstallSched {
+			return fmt.Errorf("cannot pass both --install and --uninstall")
+		}
+		if *installSched {
+			return mgr.InstallPruneSchedule(ctx, macos.PruneScheduleOptions{
+				CIUser:   *ciUser,
+				DiagDays: *days,
+				DryRun:   *dryRun,
+				Out:      a.Out,
+			})
+		}
+		if *uninstallSched {
+			return mgr.UninstallPruneSchedule(ctx, macos.PruneScheduleOptions{
+				CIUser: *ciUser,
+				DryRun: *dryRun,
+				Out:    a.Out,
+			})
 		}
 		return mgr.Prune(ctx, macos.PruneOptions{
 			CIUser: *ciUser,
@@ -157,7 +196,7 @@ Usage:
   gaffer runner list                          List gaffer-managed runners and GitHub status
   gaffer runner status [flags] [owner/repo]   Show live runner health (--json, --short, --watch)
   gaffer runner remove [flags] [owner/repo]   Unregister and delete a runner
-  gaffer runner prune [flags]                 Prune old _diag logs
+  gaffer runner prune [flags]                 Prune runner caches/logs now, or --install/--uninstall daily 04:30 LaunchDaemon
 `)
 }
 

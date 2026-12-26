@@ -73,4 +73,29 @@ func TestRenderLaunchDaemonPlist(t *testing.T) {
 			t.Errorf("plist missing %q:\n%s", want, plist)
 		}
 	}
+
+	pruneScript, err := Render("prune.sh.tmpl", PruneScriptData{HomeDir: "/Users/ci", DiagDays: 14})
+	if err != nil {
+		t.Fatalf("render prune.sh.tmpl: %v", err)
+	}
+	for _, want := range []string{"pgrep -qx Runner.Worker", "DIAG_DAYS=\"${DIAG_DAYS:-14}\"", ".bun/install/cache"} {
+		if !strings.Contains(pruneScript, want) {
+			t.Errorf("prune.sh.tmpl missing %q", want)
+		}
+	}
+
+	prunePlist, err := Render("prune.plist.tmpl", PruneDaemonData{
+		Label:      "gaffer.prune",
+		ScriptPath: "/usr/local/libexec/gaffer-ci-prune.sh",
+		UserName:   "ci",
+		HomeDir:    "/Users/ci",
+	})
+	if err != nil {
+		t.Fatalf("render prune.plist.tmpl: %v", err)
+	}
+	for _, want := range []string{"<string>gaffer.prune</string>", "<string>/usr/local/libexec/gaffer-ci-prune.sh</string>", "<integer>4</integer>", "<integer>30</integer>"} {
+		if !strings.Contains(prunePlist, want) {
+			t.Errorf("prune.plist.tmpl missing %q:\n%s", want, prunePlist)
+		}
+	}
 }

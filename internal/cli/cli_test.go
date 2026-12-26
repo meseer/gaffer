@@ -171,7 +171,7 @@ func TestOnboardEOFDefaultsToNo(t *testing.T) {
 	}
 	var out, errBuf bytes.Buffer
 	// Empty stdin (EOF) without --yes must NOT write files or register a runner (S1).
-	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir()}
+	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir(), HomeDir: t.TempDir()}
 	_ = app.Run(context.Background(), []string{"onboard", "--dir", dir, "--dry-run"})
 	if strings.Contains(out.String(), "[dry-run] write") || strings.Contains(out.String(), "[dry-run] LaunchDaemon:") {
 		t.Fatalf("S1: EOF without --yes must default to No, got:\n%s", out.String())
@@ -195,7 +195,7 @@ func TestOnboardDryRunMakesNoFileChanges(t *testing.T) {
 		},
 	}
 	var out, errBuf bytes.Buffer
-	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir()}
+	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir(), HomeDir: t.TempDir()}
 	if err := app.Run(context.Background(), []string{"onboard", "meseer/fistful-api", "--dir", dir, "--yes", "--dry-run"}); err != nil {
 		t.Fatalf("onboard --dry-run failed: %v\nOut:\n%s", err, out.String())
 	}
@@ -230,7 +230,7 @@ func TestDoctorFailsOnOfflineRunnerAndBadGafferYML(t *testing.T) {
 		},
 	}
 	var out, errBuf bytes.Buffer
-	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir()}
+	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir(), HomeDir: t.TempDir()}
 	err := app.Run(context.Background(), []string{"doctor", "meseer/fistful-api", "--dir", dir})
 	if err == nil {
 		t.Fatalf("F4/F8: expected doctor to fail on offline runner and bad gaffer.yml;\n%s", out.String())
