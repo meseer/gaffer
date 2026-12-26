@@ -48,7 +48,7 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 	var out, errBuf bytes.Buffer
 	app := &App{Version: "test", Exec: stubExec{}, In: strings.NewReader(""), Out: &out, Err: &errBuf}
 
-	if err := app.Run(context.Background(), []string{"enable", "review,steward", "--dir", dir, "--ref", "v1.0.0-rc1", "--with-config"}); err != nil {
+	if err := app.Run(context.Background(), []string{"enable", "review,steward", "--dir", dir, "--ref", "v0.1.0-rc1", "--with-config"}); err != nil {
 		t.Fatalf("enable failed: %v", err)
 	}
 
@@ -67,8 +67,8 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 		if rel == "CLAUDE.md" && strings.TrimSpace(string(data)) != "@AGENTS.md" {
 			t.Errorf("CLAUDE.md should point to @AGENTS.md, got %q", string(data))
 		}
-		if strings.HasSuffix(rel, ".yml") && strings.Contains(rel, "workflows") && !strings.Contains(string(data), "@v1.0.0-rc1") {
-			t.Errorf("%s did not contain @v1.0.0-rc1:\n%s", rel, string(data))
+		if strings.HasSuffix(rel, ".yml") && strings.Contains(rel, "workflows") && !strings.Contains(string(data), "@v0.1.0-rc1") {
+			t.Errorf("%s did not contain @v0.1.0-rc1:\n%s", rel, string(data))
 		}
 	}
 
@@ -89,12 +89,12 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 		}
 	}
 	out.Reset()
-	if err := app.Run(context.Background(), []string{"enable", "--dir", dir, "--ref", "v1", "--with-config", "--force", "review"}); err != nil {
+	if err := app.Run(context.Background(), []string{"enable", "--dir", dir, "--with-config", "--force", "review"}); err != nil {
 		t.Fatalf("force enable failed: %v", err)
 	}
 	gotReview, _ := os.ReadFile(reviewPath)
-	if !strings.Contains(string(gotReview), "@v1") {
-		t.Fatalf("expected --force to update review.yml to @v1, got:\n%s", string(gotReview))
+	if !strings.Contains(string(gotReview), "@v0") {
+		t.Fatalf("expected --force to update review.yml to default @v0, got:\n%s", string(gotReview))
 	}
 	for p, want := range map[string]string{
 		agentsPath: "# My custom AGENTS\n",

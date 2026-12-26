@@ -27,7 +27,7 @@ func (a *App) runEnable(_ context.Context, args []string) error {
 	fs := flag.NewFlagSet("enable", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Target repository directory")
-	ref := fs.String("ref", "v1", "gaffer workflow ref to pin (e.g. v1 or v1.0.0-rc1)")
+	ref := fs.String("ref", "v0", "gaffer workflow ref to pin (e.g. v0 or v0.1.0-rc1)")
 	withRetry := fs.Bool("retry", true, "Also create .github/workflows/review-retry.yml")
 	withConfig := fs.Bool("with-config", false, "Create starter .github/gaffer.yml")
 	withAgents := fs.Bool("with-agents-md", true, "Create AGENTS.md and CLAUDE.md if missing")
@@ -67,7 +67,7 @@ func (a *App) runEnable(_ context.Context, args []string) error {
 
 func (a *App) Enable(opts EnableOptions) error {
 	if opts.Ref == "" {
-		opts.Ref = "v1"
+		opts.Ref = "v0"
 	}
 	if opts.Dir == "" {
 		opts.Dir = "."

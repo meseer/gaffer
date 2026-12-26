@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   review:
-    uses: meseer/gaffer/.github/workflows/review.yml@v1
+    uses: meseer/gaffer/.github/workflows/review.yml@v0
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
@@ -64,7 +64,7 @@ permissions:
 
 jobs:
   retry:
-    uses: meseer/gaffer/.github/workflows/review-retry.yml@v1
+    uses: meseer/gaffer/.github/workflows/review-retry.yml@v0
 ```
 
 ## 2. Register a self-hosted Mac runner (headless `ci` user)
@@ -150,6 +150,6 @@ All customization is optional and read from `main`:
 
 ## Private vs public caller repositories
 
-While `meseer/gaffer` is private (with `access_level: "user"`), every **private** repository under `meseer` can call it with zero PATs. **Public** repositories (such as `monarch-uploader`) can call it once `meseer/gaffer` is public.
+Because `meseer/gaffer` is public, both **private** and **public** repositories can call its reusable workflows with zero PATs.
 
 > **Important for public repositories:** Do **not** register a self-hosted runner on a public repository unless GitHub Actions is configured to **Require approval for all outside collaborators** (Settings → Actions → General → Fork pull request workflows). Although `gaffer`'s local reviewer jobs check `same_repo == true`, a fork PR can still edit the calling workflow file itself, and setting `REVIEW_RUNNER` to a self-hosted runner would also route `Prepare`, `Verdict`, and Claude jobs there. Private repositories are unaffected.

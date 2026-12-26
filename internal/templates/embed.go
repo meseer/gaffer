@@ -12,7 +12,7 @@ var fs embed.FS
 
 // WorkflowData configures rendered caller workflow templates.
 type WorkflowData struct {
-	Ref string // e.g. "v1" or "v1.0.0-rc1"
+	Ref string // e.g. "v0" or "v0.1.0-rc1"
 }
 
 // LaunchDaemonData configures a macOS LaunchDaemon plist for a headless runner.

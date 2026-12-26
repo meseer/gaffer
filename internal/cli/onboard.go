@@ -15,7 +15,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("onboard", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Local repository checkout directory (for workflow scaffolding)")
-	ref := fs.String("ref", "v1", "gaffer workflow ref to pin (e.g. v1 or v1.0.0-rc1)")
+	ref := fs.String("ref", "v0", "gaffer workflow ref to pin (e.g. v0 or v0.1.0-rc1)")
 	ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS runner user")
 	skipRunner := fs.Bool("skip-runner", false, "Skip macOS LaunchDaemon runner registration")
 	skipWorkflows := fs.Bool("skip-workflows", false, "Skip writing .github/workflows/* locally")

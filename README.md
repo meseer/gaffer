@@ -18,7 +18,7 @@ Shared agent automation, adversarial PR review workflows, and onboarding CLI for
 ### Option 1: Single-command onboarding via `gaffer` CLI (recommended)
 
 ```bash
-# Build/install locally (see docs/cli.md):
+# Build/install from source (see docs/cli.md for prebuilt release tarballs):
 go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 
 # From inside any repository checkout:
@@ -56,7 +56,7 @@ permissions:
 
 jobs:
   review:
-    uses: meseer/gaffer/.github/workflows/review.yml@v1
+    uses: meseer/gaffer/.github/workflows/review.yml@v0
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
@@ -67,5 +67,11 @@ No other files are required; optional per-repo overrides live in `.github/gaffer
 
 ```bash
 python3 -m unittest discover -s modules/review/tests -v
+python3 -m unittest discover -s modules/steward/tests -v
+python3 -m unittest discover -s plugins/agy-runner/tests -v
 go test -race ./...
 ```
+
+## License
+
+[MIT](LICENSE)

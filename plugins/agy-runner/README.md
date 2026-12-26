@@ -8,7 +8,7 @@ Zero-token CI runner status plugin for Antigravity (`agy`).
 
 ## Install
 
-1. Install `gaffer` on `PATH` (`go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer`).
+1. Install `gaffer` on `PATH` (`go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer`, or download a release tarball once tagged).
 2. Symlink or copy this folder into `~/.gemini/config/plugins/gaffer-runner` (or register it in `~/.gemini/config/plugins.json`):
 
    ```bash
