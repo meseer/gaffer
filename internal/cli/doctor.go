@@ -190,6 +190,9 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		}
 
 		if secrets, err := client.SecretNames(ctx, repo); err == nil {
+			if secrets[gafferAppIDSecretName] && secrets[gafferAppKeySecretName] {
+				check("gaffer[bot] App", nil, "configured")
+			}
 			hasDependabot := repoHasDependabot(ctx, client, *dir, repo)
 			depSecrets, depErr := client.DependabotSecretNames(ctx, repo)
 			if secrets[claudeOAuthSecretName] {

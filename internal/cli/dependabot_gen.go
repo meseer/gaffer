@@ -1,0 +1,288 @@
+package cli
+
+import (
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+var (
+	workflowNameLineRe = regexp.MustCompile(`^name\s*:\s*(.+)$`)
+	skipWalkDirs       = map[string]bool{
+		".git": true, "node_modules": true, "vendor": true, "dist": true,
+		"build": true, ".next": true, "target": true, ".venv": true,
+		"venv": true, "__pycache__": true, ".cache": true, "tmp": true,
+		".terraform": true, ".idea": true, ".vscode": true,
+	}
+	skipWorkflowFiles = map[string]bool{
+		"dependabot-merge.yml":  true,
+		"dependabot-merge.yaml": true,
+		"review-retry.yml":      true,
+		"review-retry.yaml":     true,
+		"steward.yml":           true,
+		"steward.yaml":          true,
+		"release-cli.yml":       true,
+		"release-cli.yaml":      true,
+	}
+)
+
+// DetectWorkflowNames scans .github/workflows/*.{yml,yaml} for PR/CI workflow names
+// so dependabot-merge.yml triggers automatically after all checks finish.
+func DetectWorkflowNames(dir string) []string {
+	wfDir := filepath.Join(dir, ".github", "workflows")
+	entries, err := os.ReadDir(wfDir)
+	if err != nil {
+		return []string{"Review"}
+	}
+	var names []string
+	seen := map[string]bool{"Review": true}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		base := e.Name()
+		lower := strings.ToLower(base)
+		if !strings.HasSuffix(lower, ".yml") && !strings.HasSuffix(lower, ".yaml") {
+			continue
+		}
+		if skipWorkflowFiles[lower] {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(wfDir, base))
+		if err != nil {
+			continue
+		}
+		text := string(raw)
+		// Skip reusable-only workflows (workflow_call without pull_request/push).
+		if strings.Contains(text, "workflow_call:") && !strings.Contains(text, "pull_request") && !strings.Contains(text, "push:") {
+			continue
+		}
+		for _, line := range strings.Split(text, "\n") {
+			if m := workflowNameLineRe.FindStringSubmatch(strings.TrimRight(line, "\r")); len(m) == 2 {
+				name := unquoteYAML(stripYAMLComment(m[1]))
+				if name != "" && !seen[name] {
+					seen[name] = true
+					names = append(names, name)
+				}
+				break
+			}
+		}
+	}
+	sort.Strings(names)
+	return append([]string{"Review"}, names...)
+}
+
+type dependabotEntry struct {
+	ecosystem   string
+	directory   string
+	directories []string
+	groupName   string
+	allUpdates  bool // true for github-actions (majors grouped too)
+}
+
+// GenerateDependabotYML scans dir for common package manifests and GitHub Actions
+// workflows and generates a grouped, 5-day-cooldown .github/dependabot.yml.
+func GenerateDependabotYML(dir string) (string, []string) {
+	var entries []dependabotEntry
+	var summary []string
+
+	// 1. Always detect github-actions when .github/workflows exists (or will exist).
+	actionDirs := []string{"/"}
+	if hasCompositeActions(filepath.Join(dir, "actions")) {
+		actionDirs = append(actionDirs, "/actions/*")
+	}
+	if hasCompositeActions(filepath.Join(dir, ".github", "actions")) {
+		actionDirs = append(actionDirs, "/.github/actions/*")
+	}
+	entries = append(entries, dependabotEntry{
+		ecosystem:   "github-actions",
+		directories: actionDirs,
+		groupName:   "actions",
+		allUpdates:  true,
+	})
+	summary = append(summary, "github-actions ("+strings.Join(actionDirs, ", ")+")")
+
+	// 2. Scan repository tree (depth <= 4) for language ecosystems.
+	var gomodDirs, npmDirs, gradleDirs, cargoDirs, pipDirs []string
+	gradleRoots := map[string]bool{}
+	cargoWorkspaces := map[string]bool{}
+
+	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if rel != "." {
+				if skipWalkDirs[d.Name()] || strings.HasPrefix(d.Name(), ".") {
+					return filepath.SkipDir
+				}
+				if strings.Count(rel, string(filepath.Separator)) >= 4 {
+					return filepath.SkipDir
+				}
+			}
+			return nil
+		}
+		parentRel := filepath.Dir(rel)
+		webDir := "/"
+		if parentRel != "." {
+			webDir = "/" + filepath.ToSlash(parentRel)
+		}
+		switch d.Name() {
+		case "go.mod":
+			gomodDirs = append(gomodDirs, webDir)
+		case "package.json":
+			npmDirs = append(npmDirs, webDir)
+		case "settings.gradle", "settings.gradle.kts":
+			gradleRoots[webDir] = true
+			gradleDirs = append(gradleDirs, webDir)
+		case "build.gradle", "build.gradle.kts":
+			gradleDirs = append(gradleDirs, webDir)
+		case "Cargo.toml":
+			if raw, rErr := os.ReadFile(path); rErr == nil && strings.Contains(string(raw), "[workspace]") {
+				cargoWorkspaces[webDir] = true
+			}
+			cargoDirs = append(cargoDirs, webDir)
+		case "pyproject.toml", "requirements.txt":
+			pipDirs = append(pipDirs, webDir)
+		}
+		return nil
+	})
+
+	addDirs := func(ecosystem, prefix string, dirs []string, skipUnder map[string]bool) {
+		dirs = dedupSorted(dirs)
+		for _, d := range dirs {
+			if isUnderAnyRoot(d, skipUnder) {
+				continue
+			}
+			group := prefix
+			if d != "/" {
+				clean := strings.Trim(d, "/")
+				clean = strings.ReplaceAll(clean, "/", "-")
+				group = clean + "-" + prefix
+			}
+			entries = append(entries, dependabotEntry{
+				ecosystem: ecosystem,
+				directory: d,
+				groupName: group,
+			})
+			summary = append(summary, fmt.Sprintf("%s (%s)", ecosystem, d))
+		}
+	}
+
+	addDirs("gomod", "go", gomodDirs, nil)
+	addDirs("npm", "npm", npmDirs, nil)
+	addDirs("gradle", "gradle", gradleDirs, gradleRoots)
+	addDirs("cargo", "cargo", cargoDirs, cargoWorkspaces)
+	addDirs("pip", "pip", pipDirs, nil)
+
+	var b strings.Builder
+	b.WriteString("# Generated by gaffer: weekly grouped updates with a 5-day cooldown.\n")
+	b.WriteString("# Security updates open immediately regardless of schedule or cooldown.\n")
+	b.WriteString("version: 2\n\nupdates:\n")
+	for i, e := range entries {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "  - package-ecosystem: %s\n", e.ecosystem)
+		if len(e.directories) > 0 {
+			b.WriteString("    directories:\n")
+			for _, d := range e.directories {
+				fmt.Fprintf(&b, "      - %s\n", d)
+			}
+		} else {
+			fmt.Fprintf(&b, "    directory: %s\n", e.directory)
+		}
+		b.WriteString("    schedule:\n")
+		b.WriteString("      interval: weekly\n")
+		b.WriteString("      day: monday\n")
+		b.WriteString("      time: '06:00'\n")
+		b.WriteString("      timezone: America/Vancouver\n")
+		b.WriteString("    cooldown:\n")
+		b.WriteString("      default-days: 5\n")
+		b.WriteString("    labels: [dependencies]\n")
+		b.WriteString("    groups:\n")
+		if e.allUpdates {
+			fmt.Fprintf(&b, "      %s:\n        patterns: ['*']\n", e.groupName)
+		} else {
+			fmt.Fprintf(&b, "      %s:\n        update-types: [minor, patch]\n", e.groupName)
+		}
+		fmt.Fprintf(&b, "      %s-security:\n        applies-to: security-updates\n        patterns: ['*']\n", e.groupName)
+	}
+	return b.String(), summary
+}
+
+func hasCompositeActions(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		for _, f := range []string{"action.yml", "action.yaml"} {
+			if _, err := os.Stat(filepath.Join(dir, e.Name(), f)); err == nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func dedupSorted(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(in))
+	var out []string
+	for _, v := range in {
+		if !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func isUnderAnyRoot(dir string, roots map[string]bool) bool {
+	if len(roots) == 0 {
+		return false
+	}
+	for r := range roots {
+		if dir == r {
+			continue
+		}
+		if r == "/" {
+			return true
+		}
+		if strings.HasPrefix(dir, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// FormatYAMLStringList formats workflow names as an inline YAML array (e.g. [Review, CI, CodeQL]).
+func FormatYAMLStringList(items []string) string {
+	if len(items) == 0 {
+		return "[Review]"
+	}
+	quoted := make([]string, len(items))
+	for i, s := range items {
+		if strings.ContainsAny(s, ":,[]{}#&*!|>'\"%@`") {
+			quoted[i] = "'" + strings.ReplaceAll(s, "'", "''") + "'"
+		} else {
+			quoted[i] = s
+		}
+	}
+	return "[" + strings.Join(quoted, ", ") + "]"
+}

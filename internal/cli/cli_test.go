@@ -57,6 +57,7 @@ func TestEnableWritesReviewWorkflowsClaudeMDAndPreservesEdits(t *testing.T) {
 		".github/workflows/review-retry.yml",
 		".github/workflows/steward.yml",
 		".github/workflows/dependabot-merge.yml",
+		".github/dependabot.yml",
 		".github/gaffer.yml",
 		"AGENTS.md",
 		"CLAUDE.md",

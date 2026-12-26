@@ -37,11 +37,13 @@ Flags: `--dir`, `--ref v0` (or `v0.1.0-rc1`), `--with-config`, `--skip-runner`, 
 
 ### `gaffer enable [flags] <module>[,<module>...]`
 
-Writes thin caller workflow files (`review`, `steward`, `dependabot`) without overwriting customized files unless `--force` is passed (`AGENTS.md`, `CLAUDE.md`, and `.github/gaffer.yml` are never overwritten):
+Writes thin caller workflow files (`review`, `steward`, `dependabot`) without overwriting customized files unless `--force` is passed (`AGENTS.md`, `CLAUDE.md`, `.github/gaffer.yml`, and `.github/dependabot.yml` are never overwritten):
 
 ```bash
 gaffer enable review
 gaffer enable review,steward,dependabot
+gaffer enable dependabot              # auto-generates .github/dependabot.yml + dependabot-merge.yml (detects CI workflows)
+gaffer enable --merge-only dependabot # only write dependabot-merge.yml without generating .github/dependabot.yml
 gaffer enable --ref v0.1.0-rc1 --with-config review
 ```
 
@@ -79,16 +81,17 @@ gaffer plugins status               # show installed status plugins
 gaffer plugins uninstall            # remove gaffer plugin registrations cleanly
 ```
 
-### `gaffer auth <claude|dependabot> [owner/repo]`
+### `gaffer auth <app|claude|dependabot> [owner/repo]`
 
-Guided setup for optional repository secrets:
+Guided setup for optional GitHub Apps and repository secrets:
 
 ```bash
+gaffer auth app meseer/gaffer                 # 1-click per-account gaffer[bot] review App (saved in Keychain, reused on new repos)
 gaffer auth claude meseer/gaffer              # launches 'claude setup-token' and stores CLAUDE_CODE_OAUTH_TOKEN
                                               # (auto-mirrors to Dependabot secrets when .github/dependabot.yml exists)
 gaffer auth claude --dependabot meseer/repo   # force mirroring to Dependabot secrets too (--no-dependabot to skip)
-gaffer auth claude --stdin meseer/repo        # pipe an existing sk-ant-oat01-... token directly from stdin
-gaffer auth dependabot meseer/repo            # store DEPENDABOT_MERGE_TOKEN in both Actions and Dependabot secrets
+gaffer auth dependabot meseer/repo            # 1-click per-repo Dependabot merge App (single-repo blast radius, never expires)
+gaffer auth dependabot --pat meseer/repo      # fallback: opens pre-filled fine-grained PAT URL & stores DEPENDABOT_MERGE_TOKEN
 ```
 
 On private repos with a self-hosted Mac runner where `claude` is already logged in under `ci`, `gaffer` runs the local `claude` CLI natively with zero repository secrets.

@@ -2,9 +2,17 @@
 
 By default, `gaffer` works with zero extra setup using `GITHUB_TOKEN`, so PR comments, commit statuses, and steward issues appear under **`github-actions[bot]`**.
 
-If you want reviews and steward reports to appear under Gaffer's own GitHub identity (**`gaffer[bot]`** with its own name, avatar, and `[bot]` badge), create a personal GitHub App (~2 minutes) and configure two repository secrets:
+If you want reviews and steward reports to appear under Gaffer's own GitHub identity (**`gaffer[bot]`** with its own name, avatar, and `[bot]` badge), run the 1-click CLI setup once per GitHub account:
 
-## 1. Create the GitHub App
+```bash
+gaffer auth app <owner/repo>
+```
+
+That launches GitHub's App Manifest flow with all 5 least-privilege permissions pre-filled, saves the credentials in your macOS Keychain (`~/.config/gaffer/apps/` on Linux), opens the install page once, and pushes `GAFFER_APP_ID`, `GAFFER_APP_PRIVATE_KEY`, and `GAFFER_BOT_LOGIN` automatically—and every future `gaffer onboard` or `gaffer auth app <other-repo>` reuses it with zero browser clicks.
+
+## Manual setup (equivalent to `gaffer auth app`)
+
+### 1. Create the GitHub App
 
 Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
 

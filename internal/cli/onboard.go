@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/meseer/gaffer/internal/gh"
+	"github.com/meseer/gaffer/internal/ghapp"
 	"github.com/meseer/gaffer/internal/macos"
 	"github.com/meseer/gaffer/internal/plugins"
 	"github.com/meseer/gaffer/internal/term"
@@ -118,8 +119,21 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 	}
 
-	// Check optional CLAUDE_CODE_OAUTH_TOKEN secret.
+	// Check optional CLAUDE_CODE_OAUTH_TOKEN secret and saved gaffer[bot] review App.
 	if secrets, err := client.SecretNames(ctx, repo); err == nil {
+		// Auto-apply saved per-account gaffer[bot] review App (0 browser clicks on new repos!).
+		if owner, _, oErr := gh.ValidateRepo(repo); oErr == nil && (!secrets[gafferAppIDSecretName] || !secrets[gafferAppKeySecretName]) {
+			store := ghapp.DefaultStore(a.Exec, a.HomeDir)
+			if creds, ok, lErr := store.Load(ctx, owner); lErr == nil && ok {
+				if *dryRun {
+					fmt.Fprintf(a.Out, "%s Would configure saved review App %s on %s\n\n", st.Dim("[dry-run]"), creds.BotLogin(), repo)
+				} else if err := applyReviewAppToRepo(ctx, client, repo, creds); err == nil {
+					fmt.Fprintf(a.Out, "%s Applied saved review App %s to %s (%s, %s, %s)\n\n",
+						st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName)
+				}
+			}
+		}
+
 		if !secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
 			fmt.Fprintf(a.Out, "%s 4. CLAUDE_CODE_OAUTH_TOKEN is not set on %s.\n", st.Yellow("!"), repo)
 			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Private repos on a Mac runner with local 'claude' login work with zero secrets."))

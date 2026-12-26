@@ -54,13 +54,13 @@ func TestMeasureMultiRunnerCacheAndActiveJob(t *testing.T) {
 		outputs: map[string]string{
 			"git -C . remote get-url origin": "https://github.com/meseer/fistful-api.git",
 			"df -k /":                        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 50000000 36700160 50% /\n",
-			"launchctl print system/gaffer.runner.fistful-api":                                                       "state = running",
-			"gh api repos/meseer/fistful-api/actions/runners":                                                        `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online","busy":false}]}`,
-			"gh run list --repo meseer/fistful-api --status queued --limit 100 --json databaseId --jq length":        "0",
-			"gh api repos/meseer/pitchside/actions/runners":                                                          `{"runners":[{"id":2,"name":"ci-runner","status":"online","busy":true}]}`,
-			"gh run list --repo meseer/pitchside --status queued --limit 100 --json databaseId --jq length":          "2",
-			"gh api repos/meseer/pitchside/actions/runs?status=in_progress&per_page=20 --jq .workflow_runs":          `[{"id":99,"name":"Android","head_branch":"feat","html_url":"https://github.com/meseer/pitchside/actions/runs/99","pull_requests":[{"number":305}]}]`,
-			"gh api repos/meseer/pitchside/actions/runs/99/jobs --jq .jobs":                                          `[{"name":"build","status":"in_progress","runner_name":"ci-runner","started_at":"2026-12-26T08:00:00Z"}]`,
+			"launchctl print system/gaffer.runner.fistful-api":                                                "state = running",
+			"gh api repos/meseer/fistful-api/actions/runners":                                                 `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online","busy":false}]}`,
+			"gh run list --repo meseer/fistful-api --status queued --limit 100 --json databaseId --jq length": "0",
+			"gh api repos/meseer/pitchside/actions/runners":                                                   `{"runners":[{"id":2,"name":"ci-runner","status":"online","busy":true}]}`,
+			"gh run list --repo meseer/pitchside --status queued --limit 100 --json databaseId --jq length":   "2",
+			"gh api repos/meseer/pitchside/actions/runs?status=in_progress&per_page=20 --jq .workflow_runs":   `[{"id":99,"name":"Android","head_branch":"feat","html_url":"https://github.com/meseer/pitchside/actions/runs/99","pull_requests":[{"number":305}]}]`,
+			"gh api repos/meseer/pitchside/actions/runs/99/jobs --jq .jobs":                                   `[{"name":"build","status":"in_progress","runner_name":"ci-runner","started_at":"2026-12-26T08:00:00Z"}]`,
 		},
 	}
 
@@ -119,8 +119,8 @@ func TestMeasureErrorShortCacheAndLowDisk(t *testing.T) {
 
 	fx := &fakeExec{
 		outputs: map[string]string{
-			"git -C . remote get-url origin":                   "https://github.com/meseer/fistful-api.git",
-			"df -k /":                                          "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 96000000 4194304 96% /\n",
+			"git -C . remote get-url origin": "https://github.com/meseer/fistful-api.git",
+			"df -k /":                        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 96000000 4194304 96% /\n",
 			"launchctl print system/gaffer.runner.fistful-api": "state = running",
 		},
 		errs: map[string]error{
@@ -171,13 +171,13 @@ func TestTwoReposSharingCacheFolderDoNotCollide(t *testing.T) {
 
 	fx := &fakeExec{
 		outputs: map[string]string{
-			"git -C /repo/pitchside remote get-url origin":                                                   "https://github.com/meseer/pitchside.git",
-			"git -C /repo/gaffer remote get-url origin":                                                      "https://github.com/meseer/gaffer.git",
-			"df -k /":                                                                                        "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 50000000 36700160 50% /\n",
-			"gh api repos/meseer/pitchside/actions/runners":                                                  `{"runners":[{"id":2,"name":"ci-runner","status":"online","busy":false}]}`,
-			"gh run list --repo meseer/pitchside --status queued --limit 100 --json databaseId --jq length":  "0",
-			"gh api repos/meseer/gaffer/actions/runners":                                                     `{"runners":[]}`,
-			"gh run list --repo meseer/gaffer --status queued --limit 100 --json databaseId --jq length":     "0",
+			"git -C /repo/pitchside remote get-url origin": "https://github.com/meseer/pitchside.git",
+			"git -C /repo/gaffer remote get-url origin":    "https://github.com/meseer/gaffer.git",
+			"df -k /": "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 50000000 36700160 50% /\n",
+			"gh api repos/meseer/pitchside/actions/runners":                                                 `{"runners":[{"id":2,"name":"ci-runner","status":"online","busy":false}]}`,
+			"gh run list --repo meseer/pitchside --status queued --limit 100 --json databaseId --jq length": "0",
+			"gh api repos/meseer/gaffer/actions/runners":                                                    `{"runners":[]}`,
+			"gh run list --repo meseer/gaffer --status queued --limit 100 --json databaseId --jq length":    "0",
 		},
 	}
 
@@ -228,7 +228,7 @@ func TestDetectedRepoAuthFailureShowsErrorNotNoneRegistered(t *testing.T) {
 	fx := &fakeExec{
 		outputs: map[string]string{
 			"git -C /repo/gaffer remote get-url origin": "https://github.com/meseer/gaffer.git",
-			"df -k /":                                   "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 50000000 36700160 50% /\n",
+			"df -k /": "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/disk3 100000000 50000000 36700160 50% /\n",
 		},
 		errs: map[string]error{
 			"gh api repos/meseer/gaffer/actions/runners": fmt.Errorf("gh: HTTP 401 Bad credentials"),

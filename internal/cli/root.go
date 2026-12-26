@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/meseer/gaffer/internal/executil"
+	"github.com/meseer/gaffer/internal/ghapp"
 	"github.com/meseer/gaffer/internal/macos"
 )
 
@@ -21,6 +22,7 @@ type App struct {
 	Err              io.Writer
 	LaunchDaemonsDir string // optional override for tests
 	HomeDir          string // optional override for tests
+	CreateAppFunc    func(ctx context.Context, spec ghapp.ManifestSpec, opts ghapp.CreateOptions) (ghapp.AppCredentials, error)
 }
 
 func NewApp(version string) *App {
@@ -118,10 +120,10 @@ Usage:
 
 Commands:
   onboard [owner/repo]     Guided setup: scaffold workflows, register Mac runner, check secrets
-  enable <modules>         Scaffold thin caller workflow files (review, steward)
+  enable <modules>         Scaffold workflows & config (review, steward, dependabot)
   runner <subcommand>      Manage headless macOS runners (add, list, status, remove, prune)
   plugins <subcommand>     Manage zero-token TUI status plugins (install, status, uninstall)
-  auth claude [owner/repo] Guided browser setup for CLAUDE_CODE_OAUTH_TOKEN secret
+  auth <provider>          Configure credentials (app, claude, dependabot)
   doctor [owner/repo]      Check gh auth, ci user, runners, disk space, and repo config
   version                  Print CLI version
 
