@@ -72,6 +72,11 @@ def merged_prs(repo: str, since: str, review_marker: str = "gaffer-review-data",
     return out
 
 
+def is_due_job(name: str) -> bool:
+    """True for the `Due` gate job, whether top-level or prefixed by a reusable workflow caller."""
+    return name == "Due" or name.endswith(" / Due")
+
+
 def recent_steward_attempts(repo: str, workflow: str, week_start: datetime) -> list[dict]:
     """Return failed/cancelled steward workflow runs since `week_start` with artifact names."""
     raw = _gh([
@@ -88,9 +93,12 @@ def recent_steward_attempts(repo: str, workflow: str, week_start: datetime) -> l
             continue
         rid = r["databaseId"]
         artifacts = _gh(["api", f"repos/{repo}/actions/runs/{rid}/artifacts", "--jq", ".artifacts[].name"]).split()
-        job_conclusions = set(
-            _gh(["api", f"repos/{repo}/actions/runs/{rid}/jobs", "--jq", '.jobs[] | select(.name != "Due") | .conclusion']).split()
-        )
+        jobs_payload = json.loads(_gh(["api", f"repos/{repo}/actions/runs/{rid}/jobs"]))
+        job_conclusions = {
+            j.get("conclusion")
+            for j in jobs_payload.get("jobs") or []
+            if not is_due_job(j.get("name") or "")
+        }
         attempts.append({
             "created_at": r["createdAt"],
             "artifacts": artifacts,

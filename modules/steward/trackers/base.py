@@ -5,17 +5,40 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Protocol
 
 DEBT = "Debt"
 NEXT = "Next refactor"
 TYPE = "Improvement"
 USAGE_LABELS = ("Bug", "Backend")
+REQUIRED_LABELS = (DEBT, NEXT, TYPE, *USAGE_LABELS)
 BACKLOG = "Backlog"
 CANCELED = "Canceled"
+REQUIRED_STATES = (BACKLOG, CANCELED)
 PREFIX = "**Steward:**"
 MEDIUM, HIGH = 3, 2
 BUILDING = {"started"}
 DONE = ["completed", "canceled", "duplicate"]
+
+
+class Tracker(Protocol):
+    """Boundary contract implemented by every steward issue tracker (GitHub, Linear, future trackers)."""
+
+    def prepare(self) -> None: ...
+    def reports(self) -> list[dict]: ...
+    def open_debt(self) -> list[dict]: ...
+    def create(self, title: str, body: str, usage: bool = False) -> tuple[str, str]: ...
+    def comment(self, issue: str, body: str) -> None: ...
+    def update(
+        self,
+        issue: str,
+        *,
+        state: str | None = None,
+        priority: int | None = None,
+        add: str | None = None,
+        remove: str | None = None,
+    ) -> None: ...
+    def report(self, body: str) -> str: ...
 
 DATA_HEADING = "+++ Steward data"
 DATA = re.compile(r"\+\+\+ Steward data\s*\n+```json\n(.*?)\n```\s*\n+\+\+\+\s*", re.S)

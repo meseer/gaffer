@@ -145,6 +145,9 @@ class LinearTracker:
             raise RuntimeError(f"Linear has no project named {self.project_name!r}.")
         return found[0]
 
+    def prepare(self) -> None:
+        self._ensure_meta()
+
     def _ensure_meta(self) -> None:
         if self._meta_loaded:
             return
@@ -153,10 +156,22 @@ class LinearTracker:
         if not teams:
             raise RuntimeError(f"Linear has no team with key {self.team_key!r}.")
         team = teams[0]
-        self._team_id = team["id"]
-        self._states = {s["name"]: s["id"] for s in team["states"]["nodes"]}
+        states = {s["name"]: s["id"] for s in team["states"]["nodes"]}
         all_labels = {l["name"]: l["id"] for l in data["issueLabels"]["nodes"]}
         all_labels.update({l["name"]: l["id"] for l in team["labels"]["nodes"]})
+        missing_labels = [name for name in base.REQUIRED_LABELS if name not in all_labels]
+        missing_states = [name for name in base.REQUIRED_STATES if name not in states]
+        if missing_labels or missing_states:
+            parts = []
+            if missing_labels:
+                parts.append("missing labels: " + ", ".join(missing_labels))
+            if missing_states:
+                parts.append("missing states: " + ", ".join(missing_states))
+            raise RuntimeError(
+                f"Linear team {self.team_key!r} is missing required steward metadata ({'; '.join(parts)})."
+            )
+        self._team_id = team["id"]
+        self._states = states
         self._labels = all_labels
         self._project_id = self._project()["id"]
         self._meta_loaded = True
@@ -196,10 +211,10 @@ class LinearTracker:
             "priority": base.MEDIUM,
         }
         if usage:
-            given["labelIds"] = [self._label_id(name) for name in base.USAGE_LABELS if name in self._labels]
+            given["labelIds"] = [self._label_id(name) for name in base.USAGE_LABELS]
         else:
             given["projectId"] = self._project_id
-            given["labelIds"] = [self._label_id(name) for name in (base.TYPE, base.DEBT) if name in self._labels]
+            given["labelIds"] = [self._label_id(name) for name in (base.TYPE, base.DEBT)]
         made = self.ask(CREATE_M, {"input": given})["issueCreate"]
         if not made["success"]:
             raise RuntimeError(f"Linear did not create {title!r}.")

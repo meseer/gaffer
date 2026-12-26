@@ -16,8 +16,16 @@ Three phases keep the AI session strictly read-only:
 
 ## Trackers (zero-config GitHub Issues + optional Linear)
 
-- **GitHub Issues (zero-config default):** When `LINEAR_STEWARD_CLIENT_ID` / `LINEAR_STEWARD_CLIENT_SECRET` are not set, `steward` posts weekly reports as comments on one `[Steward] Weekly codebase health reports` issue (`steward-report` label) and tracks debt items as GitHub Issues (`debt`, `next-refactor`, `usage-regression`). Zero external secrets required!
-- **Linear (opt-in):** Set `LINEAR_STEWARD_CLIENT_ID` and `LINEAR_STEWARD_CLIENT_SECRET` secrets and configure `steward.linear_team` (e.g. `PIT`) in `.github/gaffer.yml` to publish reports as updates on the Linear `Codebase health` project and file `Debt` issues there.
+- **GitHub Issues (zero-config default):** When `LINEAR_STEWARD_CLIENT_ID` / `LINEAR_STEWARD_CLIENT_SECRET` are not set, `steward` posts weekly reports as comments on one `[Steward] Weekly codebase health reports` issue (`steward-report` label; reopens it if closed so history is preserved) and tracks debt items as GitHub Issues (`debt`, `next-refactor`, `usage-regression`, creating only missing labels without overwriting existing repo label colors/descriptions). Only comments written by `github-actions[bot]` are trusted for report history and debt keys. Any open debt issue with an assignee is treated as in-progress (`started`) and will not be automatically closed by the steward. Zero external secrets required!
+- **Linear (opt-in):** Set `LINEAR_STEWARD_CLIENT_ID` and `LINEAR_STEWARD_CLIENT_SECRET` secrets and configure `steward.linear_team` (e.g. `PIT`) in `.github/gaffer.yml` to publish reports as updates on the Linear project (`steward.linear_project`, default `Codebase health`) and file `Debt` issues there.
+  - **Required Linear metadata** (validated before any write during publish):
+    - Project: `Codebase health` (or your configured `steward.linear_project`)
+    - States on the team: `Backlog`, `Canceled`
+    - Labels (workspace or team): `Debt`, `Next refactor`, `Improvement`, `Bug`, `Backend`
+
+## Runner & GitHub Actions minutes
+
+The steward schedule ticks every 3 hours (`17 */3 * * *`, 8×/day) so dropped cron ticks or rate-limit cooldowns don't lose a week. Without a self-hosted runner, GitHub runs `Due` on a hosted runner and bills at least 1 minute per tick (~240 minutes/month per private repo). Set `REVIEW_RUNNER` or `STEWARD_RUNNER` (for example via `gaffer runner add`) before enabling `steward` on private repos so the `Due` gate runs on your self-hosted runner at zero hosted-minute cost.
 
 ## Enabling in a repository
 
@@ -45,3 +53,12 @@ steward:
 ```
 
 Caller repos can also provide optional `.github/steward/instructions.md` (appended to `gaffer`'s base prompt), `.github/steward/prompt.md` (full replacement), or `.github/steward/metrics.py` (custom JSON metrics hook).
+
+## Migrating from `pitchside`
+
+When switching a repo that already runs `pitchside`'s original steward over to `gaffer`:
+
+1. **Replace or remove `.github/steward/prompt.md`:** `gaffer` treats `.github/steward/prompt.md` as a full prompt replacement, and `pitchside`'s copy references old paths (such as `config/steward/`) rather than `.steward-context/`. Move repo-specific guidance into `.github/steward/instructions.md` instead.
+2. **Set `steward.review_marker: pitchside-review-data`:** Add this in `.github/gaffer.yml` (until PR reviews also migrate to `gaffer`'s default `gaffer-review-data` marker) so historical review findings on merged PRs are read.
+3. **Issue assignment:** `pitchside`'s original steward assigned newly filed Linear issues to one owner; `gaffer` leaves newly filed issues unassigned.
+4. **Disable the old workflow simultaneously:** Remove or disable `pitchside`'s existing `steward.yml` in the same PR that enables `gaffer`'s steward workflow so two stewards do not publish duplicate weekly reports.

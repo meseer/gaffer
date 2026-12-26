@@ -35,6 +35,9 @@ class DryRun:
         self.made = 0
         self.actions: list[tuple] = []
 
+    def prepare(self) -> None:
+        pass
+
     def create(self, title: str, body: str, usage: bool = False) -> tuple[str, str]:
         self.made += 1
         self.actions.append(("create", title, usage))
@@ -57,6 +60,8 @@ class DryRun:
 
 def publish(result: dict, debt: list, previous: dict, metrics: dict, usage: str, today: str, out) -> str:
     """Apply validated debt writes and publish the weekly report via `out`."""
+    if hasattr(out, "prepare"):
+        out.prepare()
     reports_so_far = previous.get("reports_so_far", 0)
     existing = {d["key"]: d for d in debt if d.get("key")}
     issue_of = {key: d["identifier"] for key, d in existing.items()}

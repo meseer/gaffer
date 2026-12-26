@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 
-# Reuse the strict top-level YAML parser from modules/review/config.py.
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "review"))
-import config as review_config  # noqa: E402
+# Reuse the shared strict YAML parser from modules/gaffer_yml.py (avoids `config` name collision).
+_MODULES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _MODULES_DIR not in sys.path:
+    sys.path.insert(0, _MODULES_DIR)
+import gaffer_yml  # noqa: E402
 
 VALID_STEWARD_KEYS = frozenset({
     "tracker",
@@ -88,7 +89,7 @@ def load_steward_config(path: str = "", overrides: dict[str, str] | None = None)
     parsed: dict[str, dict[str, str | list[str]]] = {}
     if path and os.path.isfile(path):
         with open(path) as f:
-            parsed = review_config.parse_gaffer_yml(f.read())
+            parsed = gaffer_yml.parse_gaffer_yml(f.read())
     steward = dict(parsed.get("steward") or {})
     for key, val in (overrides or {}).items():
         val = (val or "").strip()

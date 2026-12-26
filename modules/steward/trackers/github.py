@@ -15,10 +15,16 @@ DEBT_LABEL = "debt"
 NEXT_LABEL = "next-refactor"
 USAGE_LABEL = "usage-regression"
 REPORT_ISSUE_TITLE = "[Steward] Weekly codebase health reports"
+TRUSTED_COMMENT_AUTHOR = "github-actions[bot]"
 
 
 def _gh(args: list[str]) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+
+def _is_trusted_comment(comment: dict) -> bool:
+    """Only trust comments posted by GitHub Actions (GITHUB_TOKEN) so strangers cannot forge data blocks or keys."""
+    return (comment.get("user") or {}).get("login") == TRUSTED_COMMENT_AUTHOR
 
 
 class GitHubTracker:
@@ -30,6 +36,9 @@ class GitHubTracker:
             raise RuntimeError("GH_REPO or GITHUB_REPOSITORY must be set for the GitHub steward tracker.")
         self._labels_ensured = False
 
+    def prepare(self) -> None:
+        self._ensure_labels()
+
     def _ensure_labels(self) -> None:
         if self._labels_ensured:
             return
@@ -39,22 +48,34 @@ class GitHubTracker:
             (NEXT_LABEL, "d93f0b", "Next refactor selected by gaffer steward"),
             (USAGE_LABEL, "b60205", "Platform usage regression detected by gaffer steward"),
         )
+        existing: set[str] = set()
+        try:
+            raw = _gh(["api", f"repos/{self.repo}/labels?per_page=100", "--paginate", "--jq", ".[].name"])
+            existing = {line.strip().lower() for line in raw.splitlines() if line.strip()}
+        except subprocess.CalledProcessError:
+            pass
         for name, color, desc in specs:
-            subprocess.run(
-                ["gh", "label", "create", name, "--repo", self.repo, "--color", color, "--description", desc, "--force"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            if name.lower() in existing:
+                continue
+            try:
+                _gh([
+                    "api", "-X", "POST", f"repos/{self.repo}/labels",
+                    "-f", f"name={name}",
+                    "-f", f"color={color}",
+                    "-f", f"description={desc}",
+                ])
+            except subprocess.CalledProcessError:
+                # Already exists (e.g. listing failed or race) — never overwrite existing repo label metadata.
+                pass
         self._labels_ensured = True
 
-    def _report_issue_number(self, create: bool = False) -> int | None:
+    def _report_issue(self, create: bool = False) -> tuple[int, str] | None:
         raw = _gh([
-            "api", f"repos/{self.repo}/issues?labels={REPORT_LABEL}&state=open&per_page=10",
+            "api", f"repos/{self.repo}/issues?labels={REPORT_LABEL}&state=all&sort=created&direction=asc&per_page=10",
         ])
         issues = [i for i in json.loads(raw) if "pull_request" not in i]
         if issues:
-            return int(issues[0]["number"])
+            return int(issues[0]["number"]), str(issues[0].get("state") or "open")
         if not create:
             return None
         self._ensure_labels()
@@ -64,7 +85,11 @@ class GitHubTracker:
             "-f", "body=Weekly codebase health reports posted by `gaffer` steward.",
             "-f", f"labels[]={REPORT_LABEL}",
         ]))
-        return int(created["number"])
+        return int(created["number"]), "open"
+
+    def _report_issue_number(self, create: bool = False) -> int | None:
+        found = self._report_issue(create=create)
+        return found[0] if found else None
 
     def reports(self) -> list[dict]:
         num = self._report_issue_number(create=False)
@@ -73,6 +98,8 @@ class GitHubTracker:
         comments = json.loads(_gh(["api", f"repos/{self.repo}/issues/{num}/comments", "--paginate"]))
         found = []
         for c in comments:
+            if not _is_trusted_comment(c):
+                continue
             if base.read_data(c.get("body") or "") is not None:
                 found.append({
                     "id": str(c["id"]),
@@ -94,6 +121,7 @@ class GitHubTracker:
         for num in sorted(issues_by_num):
             i = issues_by_num[num]
             comments = json.loads(_gh(["api", f"repos/{self.repo}/issues/{num}/comments", "--paginate"]))
+            trusted_comments = [c for c in comments if _is_trusted_comment(c)]
             label_names = [l["name"] for l in i.get("labels") or []]
             # Normalize to the same shape `gather.py` and `publish.py` expect.
             mapped_labels = []
@@ -104,6 +132,8 @@ class GitHubTracker:
                     mapped_labels.append({"name": base.NEXT})
                 else:
                     mapped_labels.append({"name": name})
+            assigned = bool(i.get("assignees") or i.get("assignee"))
+            state = {"name": "Assigned", "type": "started"} if assigned else {"name": "Open", "type": "unstarted"}
             out.append({
                 "id": str(num),
                 "identifier": f"#{num}",
@@ -113,10 +143,10 @@ class GitHubTracker:
                 "priority": base.HIGH if NEXT_LABEL in label_names else base.MEDIUM,
                 "createdAt": i["created_at"],
                 "updatedAt": i["updated_at"],
-                "state": {"name": "Open", "type": "unstarted"},
+                "state": state,
                 "labels": {"nodes": mapped_labels},
                 "comments": {
-                    "nodes": [{"body": c.get("body") or "", "createdAt": c["created_at"]} for c in comments]
+                    "nodes": [{"body": c.get("body") or "", "createdAt": c["created_at"]} for c in trusted_comments]
                 },
             })
         return out
@@ -175,7 +205,11 @@ class GitHubTracker:
             )
 
     def report(self, body: str) -> str:
-        num = self._report_issue_number(create=True)
+        found = self._report_issue(create=True)
+        assert found is not None
+        num, state = found
+        if state != "open":
+            _gh(["api", "-X", "PATCH", f"repos/{self.repo}/issues/{num}", "-f", "state=open"])
         with tempfile.NamedTemporaryFile("w", delete=False) as tf:
             tf.write(body)
             path = tf.name
