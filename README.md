@@ -17,6 +17,7 @@ Shared agent automation, adversarial PR review workflows, and onboarding CLI for
 | `modules/providers/` | Active | Shared model tier mapping (`models.json`), quota reset parsing (`limit.py`, `codex_quota.py`), and PR author-provider detection (`author.py`) |
 | `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Claude Code Actions, and opt-in Codex, with `.github/gaffer.yml` support, structured findings, risk tiers, and quota cooldown retries |
 | `modules/steward/` | Active | Weekly architecture steward (GitHub Issues default + Linear opt-in, Antigravity/Claude analysis, optional Cloudflare usage analytics; see [docs/steward.md](docs/steward.md)) |
+| `modules/dependabot/` | Active | Safe auto-merge for minor/patch Dependabot PRs once `review` and all CI checks are green, plus optional custom bot-branch rules (see [docs/dependabot.md](docs/dependabot.md)) |
 | `modules/linear/` | Planned | Shared Linear issue scheduler, claiming, handoffs, and multi-provider build orchestration |
 
 ## Quick start
@@ -70,13 +71,14 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-No other files are required; optional per-repo overrides live in `.github/gaffer.yml`. See [docs/cli.md](docs/cli.md), [docs/adopting.md](docs/adopting.md), [docs/review.md](docs/review.md), [docs/steward.md](docs/steward.md), and [docs/github-app.md](docs/github-app.md) (optional `gaffer[bot]` identity).
+No other files are required; optional per-repo overrides live in `.github/gaffer.yml`. See [docs/cli.md](docs/cli.md), [docs/adopting.md](docs/adopting.md), [docs/review.md](docs/review.md), [docs/steward.md](docs/steward.md), [docs/dependabot.md](docs/dependabot.md), and [docs/github-app.md](docs/github-app.md) (optional `gaffer[bot]` identity).
 
 ## Run tests locally
 
 ```bash
 python3 -m unittest discover -s modules/review/tests -v
 python3 -m unittest discover -s modules/steward/tests -v
+python3 -m unittest discover -s modules/dependabot/tests -v
 python3 -m unittest discover -s plugins/agy-runner/tests -v
 go test -race ./...
 ```

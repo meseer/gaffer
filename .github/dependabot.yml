@@ -1,0 +1,40 @@
+# Grouped weekly dependency updates with a 5-day cooldown on new releases.
+# Security updates open immediately regardless of schedule or cooldown.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /actions/*
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: America/Vancouver
+    cooldown:
+      default-days: 5
+    labels: [dependencies]
+    groups:
+      actions:
+        patterns: ['*']
+      actions-security:
+        applies-to: security-updates
+        patterns: ['*']
+
+  - package-ecosystem: gomod
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: '06:00'
+      timezone: America/Vancouver
+    cooldown:
+      default-days: 5
+    labels: [dependencies]
+    groups:
+      go:
+        update-types: [minor, patch]
+      go-security:
+        applies-to: security-updates
+        patterns: ['*']

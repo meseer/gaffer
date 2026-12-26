@@ -19,6 +19,7 @@ jobs:
         run: |
           python3 -m unittest discover -s modules/review/tests -v
           python3 -m unittest discover -s modules/steward/tests -v
+          python3 -m unittest discover -s modules/dependabot/tests -v
           python3 -m unittest discover -s plugins/agy-runner/tests -v
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0

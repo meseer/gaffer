@@ -1,5 +1,5 @@
 # Gaffer repository configuration (dogfooded by .github/workflows/self-review.yml).
-# Kept on [claude] until a self-hosted Mac runner is attached and online for meseer/gaffer.
+# Public repository: runs Claude reviews on GitHub-hosted ubuntu-latest (no self-hosted runner).
 review:
   backends: [claude]
   high_risk:

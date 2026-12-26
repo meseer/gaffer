@@ -1,0 +1,37 @@
+name: Gaffer Dependabot Merge
+description: Auto-merge open minor/patch Dependabot PRs once review and all checks are green.
+
+inputs:
+  base_branch:
+    description: Target base branch (default main)
+    required: false
+    default: main
+  status_context:
+    description: Required commit status context (default review; set empty to rely only on check runs)
+    required: false
+    default: review
+  extra_rules:
+    description: Optional JSON array of extra bot-branch auto-merge rules
+    required: false
+    default: ''
+  dry_run:
+    description: Print verdicts without merging
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Merge ready Dependabot PRs
+      shell: bash
+      env:
+        BASE_BRANCH: ${{ inputs.base_branch }}
+        STATUS_CONTEXT: ${{ inputs.status_context }}
+        EXTRA_RULES_JSON: ${{ inputs.extra_rules }}
+        DRY_RUN: ${{ inputs.dry_run }}
+      run: |
+        args=(--base-branch "$BASE_BRANCH" --status-context "$STATUS_CONTEXT")
+        if [ "$DRY_RUN" = "true" ]; then
+          args+=(--dry-run)
+        fi
+        python3 "${{ github.action_path }}/../../modules/dependabot/merge.py" "${args[@]}"

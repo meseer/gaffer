@@ -17,6 +17,8 @@ Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHu
   - **Issues:** Read and write
   - **Commit statuses:** Read and write
   - **Actions:** Read and write *(needed for `review-retry` to re-run rate-limited rounds)*
+
+> **Keep `Contents` read-only and omit `Workflows`:** Do not grant `Contents: write` or `Workflows: write` to the shared review App. For Dependabot auto-merge, use a per-repo `DEPENDABOT_MERGE_TOKEN` PAT or a separate merge-only App (`DEPENDABOT_APP_*`; see [docs/dependabot.md](dependabot.md)).
 - **Where can this GitHub App be installed?** Only on this account
 - Optional: upload an avatar image, then click **Create GitHub App**.
 

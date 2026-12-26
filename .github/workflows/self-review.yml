@@ -29,8 +29,7 @@ jobs:
   review:
     uses: meseer/gaffer/.github/workflows/review.yml@v0
     with:
-      # Kept on Claude until a self-hosted Mac runner is attached and online;
-      # switch to .github/gaffer.yml defaults once gaffer-ci is live.
+      # Public repo: review on GitHub-hosted Claude Actions (never attach a self-hosted runner).
       backends: '["claude"]'
       high_risk_globs: |
         modules/*
