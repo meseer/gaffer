@@ -33,7 +33,7 @@ gaffer enable review
 gaffer enable --ref v1.0.0-rc1 --with-config review
 ```
 
-### `gaffer runner <add|list|remove|prune>`
+### `gaffer runner <add|list|status|remove|prune>`
 
 Manages headless macOS LaunchDaemon runners under `/Users/ci/runners/<repo>` and `/Library/LaunchDaemons/gaffer.runner.<repo>.plist`:
 
@@ -41,8 +41,9 @@ Manages headless macOS LaunchDaemon runners under `/Users/ci/runners/<repo>` and
 gaffer runner add meseer/fistful-api        # register, copy .path + runsvc.sh, bootstrap LaunchDaemon, set REVIEW_RUNNER
 gaffer runner add --dry-run meseer/gaffer   # preview steps and plist without modifying the Mac
 gaffer runner list                          # show all gaffer LaunchDaemons + GitHub online/busy status (no sudo needed)
+gaffer runner status [--json|--short|--watch] # live multi-runner health with 25s shared cache (see docs/status.md)
 gaffer runner remove meseer/fistful-api     # unload daemon, unregister in GitHub, remove local dir
-gaffer runner prune --days 14               # prune old _diag logs and _work/_temp artifacts
+gaffer runner prune --days 14               # prune old _diag logs
 ```
 
 Key macOS details handled automatically by `gaffer runner add`:

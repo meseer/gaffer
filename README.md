@@ -6,7 +6,8 @@ Shared agent automation, adversarial PR review workflows, and onboarding CLI for
 
 | Module | Status | What it does |
 |---|---|---|
-| `cmd/gaffer` | Active | Zero-dependency Go CLI for guided repo onboarding (`gaffer onboard`, `enable`, `runner add\|list\|remove\|prune`, `doctor`) |
+| `cmd/gaffer` | Active | Zero-dependency Go CLI for guided repo onboarding (`gaffer onboard`, `enable`, `runner add\|list\|status\|remove\|prune`, `doctor`) |
+| `plugins/` | Active | Zero-token CI runner status plugins for Claude Code (`plugins/claude-runner/`) and Antigravity (`plugins/agy-runner/`), plus universal `tmux`/SwiftBar status (`docs/status.md`) |
 | `modules/providers/` | Active | Shared model tier mapping (`models.json`), quota reset parsing (`limit.py`, `codex_quota.py`), and PR author-provider detection (`author.py`) |
 | `modules/review/` | Active | Adversarial PR review across Antigravity (`agy`), Claude Code Actions, and opt-in Codex, with `.github/gaffer.yml` support, structured findings, risk tiers, and quota cooldown retries |
 | `modules/steward/` | Planned | Weekly codebase health steward |

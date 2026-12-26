@@ -16,7 +16,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Run Python unit tests
-        run: python3 -m unittest discover -s modules/review/tests -v
+        run: |
+          python3 -m unittest discover -s modules/review/tests -v
+          python3 -m unittest discover -s plugins/agy-runner/tests -v
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:

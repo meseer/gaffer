@@ -1,0 +1,18 @@
+{
+  "gaffer-runner": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/runner_hook.py",
+        "timeout": 10
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 ./scripts/runner_hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}
