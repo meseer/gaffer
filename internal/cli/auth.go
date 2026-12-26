@@ -90,9 +90,14 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 	dir := fs.String("dir", ".", "Repository directory used to detect owner/repo")
 	appName := fs.String("name", "", "GitHub App name when creating a new App (default: <owner>-gaffer)")
 	forceNew := fs.Bool("new", false, "Create a new GitHub App even if one is already saved locally")
+	forceDependabot := fs.Bool("dependabot", false, "Also mirror GAFFER_APP_* to Dependabot secrets (auto-enabled when .github/dependabot.yml exists)")
+	noDependabot := fs.Bool("no-dependabot", false, "Do not mirror GAFFER_APP_* to Dependabot secrets")
 	dryRun := fs.Bool("dry-run", false, "Show planned actions without creating an App or setting secrets")
 	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
+	}
+	if *forceDependabot && *noDependabot {
+		return fmt.Errorf("cannot pass both --dependabot and --no-dependabot")
 	}
 	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if err != nil {
@@ -101,6 +106,12 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 	owner, _, err := gh.ValidateRepo(repo)
 	if err != nil {
 		return err
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	mirrorDependabot := *forceDependabot
+	if !*forceDependabot && !*noDependabot {
+		mirrorDependabot = repoHasDependabot(ctx, client, *dir, repo)
 	}
 
 	store := ghapp.DefaultStore(a.Exec, a.HomeDir)
@@ -125,10 +136,12 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.Out, "%s Would reuse saved review App %s (%s) from %s\n", tag, existing.BotLogin(), existing.Identifier(), store.Description())
 		}
 		fmt.Fprintf(a.Out, "%s Would configure %s, %s, and %s on %s\n", tag, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName, repo)
+		if mirrorDependabot {
+			fmt.Fprintf(a.Out, "%s Would also mirror %s and %s to Dependabot secrets on %s\n", tag, gafferAppIDSecretName, gafferAppKeySecretName, repo)
+		}
 		return nil
 	}
 
-	client := gh.Client{Exec: a.Exec}
 	// F4: verify repo access and gh auth before launching the browser manifest flow.
 	if _, err := client.SecretNames(ctx, repo); err != nil {
 		return fmt.Errorf("verify access to %s before configuring App: %w", repo, err)
@@ -189,8 +202,21 @@ func (a *App) runAuthApp(ctx context.Context, args []string) error {
 	if err := applyReviewAppToRepo(ctx, client, repo, creds); err != nil {
 		return err
 	}
+	if mirrorDependabot {
+		if err := mirrorReviewAppToDependabot(ctx, client, repo, creds); err != nil {
+			if *forceDependabot {
+				return fmt.Errorf("configured %s in Actions secrets, but mirroring to Dependabot secrets failed: %w", creds.BotLogin(), err)
+			}
+			fmt.Fprintf(a.Out, "%s Could not mirror %s to Dependabot secrets on %s: %v\n", st.Yellow("!"), creds.BotLogin(), repo, err)
+		} else {
+			fmt.Fprintf(a.Out, "%s Configured %s on %s (%s, %s, %s; Actions + Dependabot)\n",
+				st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName)
+			goto afterConfirm
+		}
+	}
 	fmt.Fprintf(a.Out, "%s Configured %s on %s (%s, %s, %s)\n",
 		st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName)
+afterConfirm:
 	if !willCreate && creds.Slug != "" {
 		fmt.Fprintf(a.Out, "   %s If %s is not installed on 'All repositories', add %s at: %s\n",
 			st.Dim("Note:"), creds.BotLogin(), repo, ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
@@ -209,6 +235,16 @@ func applyReviewAppToRepo(ctx context.Context, client gh.Client, repo string, cr
 		if err := client.SetVariable(ctx, repo, gafferBotLoginVarName, botLogin); err != nil {
 			return fmt.Errorf("set %s on %s: %w", gafferBotLoginVarName, repo, err)
 		}
+	}
+	return nil
+}
+
+func mirrorReviewAppToDependabot(ctx context.Context, client gh.Client, repo string, creds ghapp.AppCredentials) error {
+	if err := client.SetDependabotSecret(ctx, repo, gafferAppIDSecretName, creds.Identifier()); err != nil {
+		return fmt.Errorf("set %s (Dependabot) on %s: %w", gafferAppIDSecretName, repo, err)
+	}
+	if err := client.SetDependabotSecret(ctx, repo, gafferAppKeySecretName, creds.PEM); err != nil {
+		return fmt.Errorf("set %s (Dependabot) on %s: %w", gafferAppKeySecretName, repo, err)
 	}
 	return nil
 }

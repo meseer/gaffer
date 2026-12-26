@@ -190,11 +190,18 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		}
 
 		if secrets, err := client.SecretNames(ctx, repo); err == nil {
-			if secrets[gafferAppIDSecretName] && secrets[gafferAppKeySecretName] {
-				check("gaffer[bot] App", nil, "configured")
-			}
 			hasDependabot := repoHasDependabot(ctx, client, *dir, repo)
 			depSecrets, depErr := client.DependabotSecretNames(ctx, repo)
+			if secrets[gafferAppIDSecretName] && secrets[gafferAppKeySecretName] {
+				check("gaffer[bot] App", nil, "configured")
+				if hasDependabot && depErr == nil {
+					if depSecrets[gafferAppIDSecretName] && depSecrets[gafferAppKeySecretName] {
+						check("  + dependabot secret", nil, "mirrored")
+					} else {
+						warn("  + dependabot secret", "not mirrored (Dependabot PRs will post as github-actions[bot]; run `gaffer auth app --dependabot "+repo+"`)")
+					}
+				}
+			}
 			if secrets[claudeOAuthSecretName] {
 				check(claudeOAuthSecretName, nil, "configured")
 				if hasDependabot && depErr == nil {
