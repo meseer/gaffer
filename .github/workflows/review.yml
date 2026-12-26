@@ -249,25 +249,32 @@ jobs:
       model: ${{ steps.claude.outputs.model }}
       usage: ${{ steps.claude.outputs.usage }}
       limited_until: ${{ steps.claude.outputs.limited_until }}
-      reason: ${{ steps.token.outputs.present != 'true' && 'no token' || steps.claude.outputs.reason }}
+      reason: ${{ steps.avail.outputs.mode == 'skip' && 'no token' || steps.claude.outputs.reason }}
     steps:
-      - name: Check Claude OAuth token
-        id: token
+      - name: Check Claude availability
+        id: avail
         env:
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          SAME_REPO: ${{ needs.context.outputs.same_repo }}
         run: |
-          echo "present=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_TOKEN" != "true" ]; then
-            echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not configured; skipping Claude Actions review."
+          export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          if [ "$HAS_TOKEN" = "true" ]; then
+            echo "mode=action" >> "$GITHUB_OUTPUT"
+          elif [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+            echo "mode=local" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "::notice::Neither CLAUDE_CODE_OAUTH_TOKEN nor a local claude CLI is available; skipping Claude review."
           fi
 
-      - if: steps.token.outputs.present == 'true'
+      - if: steps.avail.outputs.mode != 'skip'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.context.outputs.head }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - if: steps.token.outputs.present == 'true'
+      - if: steps.avail.outputs.mode != 'skip'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: review-context
@@ -275,7 +282,7 @@ jobs:
 
       - name: Review with Claude
         id: claude
-        if: steps.token.outputs.present == 'true'
+        if: steps.avail.outputs.mode != 'skip'
         uses: meseer/gaffer/actions/review-claude@v0
         with:
           model: ${{ needs.context.outputs.claude_model }}
@@ -285,8 +292,9 @@ jobs:
           head: ${{ needs.context.outputs.head }}
           round: ${{ needs.context.outputs.round }}
           tier: ${{ needs.context.outputs.tier }}
+          same_repo: ${{ needs.context.outputs.same_repo }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
+          github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}
           allow_fallback: ${{ (needs.context.outputs.use_codex == 'true' && needs.context.outputs.demoted_provider != 'codex') || needs.context.outputs.demoted_provider != '' }}
 
   codex:
@@ -433,25 +441,32 @@ jobs:
       model: ${{ steps.claude.outputs.model }}
       usage: ${{ steps.claude.outputs.usage }}
       limited_until: ${{ steps.claude.outputs.limited_until }}
-      reason: ${{ steps.token.outputs.present != 'true' && 'no token' || steps.claude.outputs.reason }}
+      reason: ${{ steps.avail.outputs.mode == 'skip' && 'no token' || steps.claude.outputs.reason }}
     steps:
-      - name: Check Claude OAuth token
-        id: token
+      - name: Check Claude availability
+        id: avail
         env:
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+          SAME_REPO: ${{ needs.context.outputs.same_repo }}
         run: |
-          echo "present=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_TOKEN" != "true" ]; then
-            echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not configured; skipping Claude Actions fallback."
+          export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          if [ "$HAS_TOKEN" = "true" ]; then
+            echo "mode=action" >> "$GITHUB_OUTPUT"
+          elif [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+            echo "mode=local" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "::notice::Neither CLAUDE_CODE_OAUTH_TOKEN nor a local claude CLI is available; skipping Claude fallback."
           fi
 
-      - if: steps.token.outputs.present == 'true'
+      - if: steps.avail.outputs.mode != 'skip'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.context.outputs.head }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - if: steps.token.outputs.present == 'true'
+      - if: steps.avail.outputs.mode != 'skip'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: review-context
@@ -459,7 +474,7 @@ jobs:
 
       - name: Fallback review with Claude
         id: claude
-        if: steps.token.outputs.present == 'true'
+        if: steps.avail.outputs.mode != 'skip'
         uses: meseer/gaffer/actions/review-claude@v0
         with:
           model: ${{ needs.context.outputs.claude_model }}
@@ -469,8 +484,9 @@ jobs:
           head: ${{ needs.context.outputs.head }}
           round: ${{ needs.context.outputs.round }}
           tier: ${{ needs.context.outputs.tier }}
+          same_repo: ${{ needs.context.outputs.same_repo }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
+          github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}
           allow_fallback: 'false'
 
   report:
@@ -507,7 +523,7 @@ jobs:
                 needs.codex.outputs.result != '' && needs.context.outputs.codex_model ||
                 needs.fallback_local.outputs.result != '' && needs.fallback_local.outputs.model ||
                 needs.fallback_claude.outputs.result != '' && (needs.fallback_claude.outputs.model || needs.context.outputs.claude_model) ||
-                needs.context.outputs.agy_model }}
+                'none' }}
           output: >-
             ${{ needs.antigravity.outputs.result ||
                 needs.claude.outputs.result ||

@@ -27,6 +27,7 @@ class AgyGate(unittest.TestCase):
     def test_allows_single_read_only_git_commands(self):
         for cmd in (
             "git diff main...HEAD",
+            "git diff --stat=200 main...HEAD",
             "git log -n 10 --oneline",
             "git show HEAD:src/api.ts",
             "git blame -L 1,20 src/api.ts",
@@ -45,6 +46,11 @@ class AgyGate(unittest.TestCase):
             {"CommandLine": "git diff -c core.pager=sh"},
             {"CommandLine": "git diff -ccore.pager=sh"},
             {"CommandLine": "git log --exec=id"},
+            {"CommandLine": "git blame --contents=/etc/passwd src/api.ts"},
+            {"CommandLine": "git blame --ignore-revs-file=/etc/passwd src/api.ts"},
+            {"CommandLine": "git blame -S /etc/passwd src/api.ts"},
+            {"CommandLine": "git diff -O/etc/passwd"},
+            {"CommandLine": "git diff --no-index /etc/passwd /dev/null"},
             {"CommandLine": "git diff", "BypassSandbox": True},
             {"CommandLine": "cat /etc/passwd"},
         ):

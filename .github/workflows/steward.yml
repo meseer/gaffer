@@ -214,7 +214,7 @@ jobs:
       !cancelled() && needs.gather.result == 'success' &&
       needs.due.outputs.use_claude == 'true' &&
       needs.antigravity.outputs.result == ''
-    runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.STEWARD_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.STEWARD_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -223,24 +223,30 @@ jobs:
       result: ${{ steps.claude.outputs.result }}
       usage: ${{ steps.claude.outputs.usage }}
       limit_until: ${{ steps.claude.outputs.limit_until }}
-      reason: ${{ steps.token.outputs.present != 'true' && 'no token' || steps.claude.outputs.reason }}
+      reason: ${{ steps.avail.outputs.mode == 'skip' && 'no token' || steps.claude.outputs.reason }}
     steps:
-      - name: Check Claude OAuth token
-        id: token
+      - name: Check Claude availability
+        id: avail
         env:
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
-          echo "present=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
-          if [ "$HAS_TOKEN" != "true" ]; then
-            echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not configured; skipping Claude steward analysis."
+          export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+          if [ "$HAS_TOKEN" = "true" ]; then
+            echo "mode=action" >> "$GITHUB_OUTPUT"
+          elif [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+            echo "mode=local" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=skip" >> "$GITHUB_OUTPUT"
+            echo "::notice::Neither CLAUDE_CODE_OAUTH_TOKEN nor a local claude CLI is available; skipping Claude steward analysis."
           fi
 
-      - if: steps.token.outputs.present == 'true'
+      - if: steps.avail.outputs.mode != 'skip'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - if: steps.token.outputs.present == 'true'
+      - if: steps.avail.outputs.mode != 'skip'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: steward-context
@@ -248,24 +254,24 @@ jobs:
 
       - name: Run Claude steward
         id: claude
-        if: steps.token.outputs.present == 'true'
+        if: steps.avail.outputs.mode != 'skip'
         uses: meseer/gaffer/actions/steward-claude@v0
         with:
           model: ${{ needs.due.outputs.claude_model }}
           effort: ${{ needs.due.outputs.claude_effort }}
           turns: ${{ needs.due.outputs.claude_turns }}
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          github_token: ${{ github.token }}
+          github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}
           allow_fallback: 'false'
 
-      - name: Record Antigravity usage limit if Claude had no token
-        if: ${{ !cancelled() && steps.token.outputs.present != 'true' && needs.antigravity.outputs.limit_until != '' }}
+      - name: Record Antigravity usage limit if Claude was unavailable
+        if: ${{ !cancelled() && steps.avail.outputs.mode == 'skip' && needs.antigravity.outputs.limit_until != '' }}
         run: |
           mkdir -p .usage-limit
-          echo "Antigravity hit usage limit; Claude OAuth token not configured." > .usage-limit/message.txt
+          echo "Antigravity hit usage limit; Claude OAuth token and local CLI unavailable." > .usage-limit/message.txt
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() && (steps.claude.outputs.limit_until != '' || (steps.token.outputs.present != 'true' && needs.antigravity.outputs.limit_until != '')) }}
+        if: ${{ !cancelled() && (steps.claude.outputs.limit_until != '' || (steps.avail.outputs.mode == 'skip' && needs.antigravity.outputs.limit_until != '')) }}
         with:
           name: usage-limit-${{ steps.claude.outputs.limit_until || needs.antigravity.outputs.limit_until }}
           path: .usage-limit/

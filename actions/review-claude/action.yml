@@ -1,5 +1,5 @@
-name: Gaffer Review with Claude Actions
-description: Run a read-only PR review using Claude Code in GitHub Actions.
+name: Gaffer Review with Claude
+description: Run a read-only PR review using Claude Code (via OAuth token in GitHub Actions or native local `claude` CLI on a self-hosted runner).
 
 inputs:
   model:
@@ -17,30 +17,76 @@ inputs:
   tier:
     required: true
   claude_code_oauth_token:
-    required: true
+    description: Optional Claude Code OAuth token; if empty on a same-repo self-hosted runner, uses the runner's local `claude` login
+    required: false
+    default: ''
   github_token:
-    required: true
+    description: GitHub token (used only when running anthropics/claude-code-action)
+    required: false
+    default: ''
+  same_repo:
+    description: Must be 'true' to allow native local `claude` execution without an OAuth token
+    required: false
+    default: 'true'
   allow_fallback:
     required: false
     default: 'true'
 
 outputs:
   result:
-    value: ${{ steps.claude.outputs.structured_output }}
+    value: ${{ steps.claude.outputs.structured_output || steps.local.outputs.structured_output }}
   model:
-    value: ${{ steps.usage.outputs.model }}
+    value: ${{ steps.usage.outputs.model || steps.local.outputs.model }}
   usage:
-    value: ${{ steps.usage.outputs.line }}
+    value: ${{ steps.usage.outputs.line || steps.local.outputs.usage }}
   limited_until:
-    value: ${{ steps.why.outputs.limited_until }}
+    value: ${{ steps.why.outputs.limited_until || steps.local.outputs.limited_until }}
   reason:
-    value: ${{ steps.claude.outputs.structured_output != '' && 'ok' || steps.why.outputs.reason || 'failed' }}
+    value: >-
+      ${{ (steps.claude.outputs.structured_output != '' || steps.local.outputs.structured_output != '') && 'ok' ||
+          steps.why.outputs.reason || steps.local.outputs.reason || steps.mode.outputs.reason || 'failed' }}
 
 runs:
   using: composite
   steps:
+    - name: Choose Claude execution mode
+      id: mode
+      shell: bash
+      env:
+        HAS_TOKEN: ${{ inputs.claude_code_oauth_token != '' }}
+        SAME_REPO: ${{ inputs.same_repo }}
+      run: |
+        export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+        if [ "$HAS_TOKEN" = "true" ]; then
+          echo "mode=action" >> "$GITHUB_OUTPUT"
+        elif [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+          echo "mode=local" >> "$GITHUB_OUTPUT"
+        else
+          echo "mode=skip" >> "$GITHUB_OUTPUT"
+          echo "reason=no token" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Prepare checkout-confinement gate
+      id: gate
+      if: steps.mode.outputs.mode != 'skip'
+      shell: bash
+      run: |
+        set -euo pipefail
+        gate_dir="$RUNNER_TEMP/gaffer-claude-gate"
+        settings_file="$RUNNER_TEMP/gaffer-claude-settings.json"
+        mkdir -p "$gate_dir"
+        cp "$GITHUB_ACTION_PATH/../../modules/review/agy_gate.py" "$gate_dir/agy_gate.py"
+        cp "$GITHUB_ACTION_PATH/../../modules/review/claude_gate.py" "$gate_dir/claude_gate.py"
+        chmod +x "$gate_dir/claude_gate.py"
+        root=$(pwd -P)
+        jq -nc --arg cmd "python3 \"$gate_dir/claude_gate.py\" --root \"$root\"" \
+          '{"hooks":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":$cmd,"timeout":5}]}]}}' \
+          > "$settings_file"
+        echo "settings=$settings_file" >> "$GITHUB_OUTPUT"
+
     - name: Prepare JSON schema
       id: prompt
+      if: steps.mode.outputs.mode == 'action'
       shell: bash
       run: |
         {
@@ -49,8 +95,9 @@ runs:
           echo 'EOF'
         } >> "$GITHUB_OUTPUT"
 
-    - name: Run Claude Code review
+    - name: Run Claude Code review (Actions)
       id: claude
+      if: steps.mode.outputs.mode == 'action'
       continue-on-error: ${{ inputs.allow_fallback == 'true' }}
       uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # main, 2026-12-21: Claude Code 2.1.354
       with:
@@ -68,13 +115,14 @@ runs:
           --model ${{ inputs.model }}
           --effort ${{ inputs.effort }}
           --max-turns ${{ inputs.turns }}
-          --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)"
-          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"
+          --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)"
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Bash(git * --output*),Bash(git * -c *),Bash(git * --git-dir*),Bash(git * --work-tree*),Bash(git * --no-index*)"
+          --settings "${{ steps.gate.outputs.settings }}"
           --json-schema '${{ steps.prompt.outputs.schema }}'
 
-    - name: Inspect failure for quota limits
+    - name: Inspect Actions failure for quota limits
       id: why
-      if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+      if: ${{ !cancelled() && steps.mode.outputs.mode == 'action' && steps.claude.outcome == 'failure' }}
       shell: bash
       run: |
         file="$RUNNER_TEMP/claude-execution-output.json"
@@ -93,9 +141,9 @@ runs:
           echo "reason=failed" >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Record usage
+    - name: Record Actions usage
       id: usage
-      if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+      if: ${{ !cancelled() && steps.mode.outputs.mode == 'action' && steps.claude.outputs.execution_file != '' }}
       shell: bash
       env:
         FILE: ${{ steps.claude.outputs.execution_file }}
@@ -113,3 +161,97 @@ runs:
         echo "model=$model" >> "$GITHUB_OUTPUT"
         echo "line=$line" >> "$GITHUB_OUTPUT"
         echo "Usage: $line" >> "$GITHUB_STEP_SUMMARY"
+
+    - name: Run local Claude Code review
+      id: local
+      if: steps.mode.outputs.mode == 'local'
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+        EFFORT: ${{ inputs.effort }}
+        TURNS: ${{ inputs.turns }}
+        NUMBER: ${{ inputs.number }}
+        HEAD: ${{ inputs.head }}
+        ROUND: ${{ inputs.round }}
+        TIER: ${{ inputs.tier }}
+        GATE_SETTINGS: ${{ steps.gate.outputs.settings }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
+        file="$RUNNER_TEMP/claude-local-output.json"
+        err="$RUNNER_TEMP/claude-local-stderr.txt"
+        schema=$(jq -c . .review-context/config/.gaffer/schema.json)
+
+        # Isolate from PR-supplied Claude config, MCP servers, and skills.
+        rm -rf .claude
+        cp .git/config "$RUNNER_TEMP/git-config.bak"
+
+        prompt="Review pull request #$NUMBER at $HEAD: round $ROUND, tier $TIER.
+
+        Your instructions are in .review-context/config/.gaffer/prompt.md.
+        Read that file first and follow it exactly. Return your result in the
+        structured output; do not post anything to GitHub yourself."
+
+        set +e
+        claude -p "$prompt" \
+          --model "$MODEL" \
+          --effort "$EFFORT" \
+          --max-turns "$TURNS" \
+          --output-format json \
+          --json-schema "$schema" \
+          --allowedTools "Read(./**),Grep(./**),Glob(./**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)" \
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task,Bash(git * --output*),Bash(git * -c *),Bash(git * --git-dir*),Bash(git * --work-tree*),Bash(git * --no-index*)" \
+          --permission-mode dontAsk \
+          --setting-sources user \
+          --settings "$GATE_SETTINGS" \
+          --strict-mcp-config \
+          --disable-slash-commands \
+          --no-session-persistence \
+          > "$file" 2> "$err"
+        set -e
+
+        cp "$RUNNER_TEMP/git-config.bak" .git/config
+        rm -rf .claude "$RUNNER_TEMP/git-config.bak" .git/hooks/*
+        git checkout -q -- . && git clean -fdq -e .review-context
+
+        if [ -s "$err" ]; then
+          cat "$err" >&2
+        fi
+
+        set +e
+        parsed=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/claude_parse.py" "$file" --mode review --fallback-model "$MODEL" --stderr "$err")
+        parse_rc=$?
+        set -e
+
+        model=$(jq -r '.model // ""' <<< "$parsed")
+        usage=$(jq -r '.usage // "usage unavailable"' <<< "$parsed")
+        reason=$(jq -r '.reason // "failed"' <<< "$parsed")
+        limited=$(jq -r '.limited_until // ""' <<< "$parsed")
+        msg=$(jq -r '.message // ""' <<< "$parsed")
+
+        echo "model=$model" >> "$GITHUB_OUTPUT"
+        echo "usage=$usage" >> "$GITHUB_OUTPUT"
+        echo "reason=$reason" >> "$GITHUB_OUTPUT"
+        if [ -n "$limited" ]; then
+          echo "limited_until=$limited" >> "$GITHUB_OUTPUT"
+        fi
+
+        if [ "$parse_rc" -ne 0 ]; then
+          echo "::warning::Local Claude review ended ($reason): $(printf '%s' "$msg" | head -c 1500)"
+          exit 1
+        fi
+
+        echo "Model: $model (local)" >> "$GITHUB_STEP_SUMMARY"
+        echo "Usage: $usage" >> "$GITHUB_STEP_SUMMARY"
+        eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        {
+          echo "structured_output<<$eof"
+          jq -c '.result' <<< "$parsed"
+          echo "$eof"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Clean up confinement gate
+      if: always() && steps.mode.outputs.mode != 'skip'
+      shell: bash
+      run: rm -rf "$RUNNER_TEMP/gaffer-claude-gate" "$RUNNER_TEMP/gaffer-claude-settings.json"

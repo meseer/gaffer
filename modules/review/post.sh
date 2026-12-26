@@ -55,8 +55,18 @@ trap 'rm -f "$body"' EXIT
 
 if [ -z "${RESULT:-}" ] || ! jq -e '(.verdict | type) == "string" and (.findings | type) == "array"
                                      and (.comment | type) == "string"' "$RESULT" >/dev/null 2>&1; then
+  why="${WHY:-no result}"
+  next_step="Re-run the workflow."
+  case "$why" in
+    *"claude=no token"*)
+      next_step="Configure \`CLAUDE_CODE_OAUTH_TOKEN\` (run \`gaffer auth claude $repo\` or \`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo\`) or install and log in \`claude\` on a self-hosted runner, then re-run the workflow."
+      ;;
+    *"claude=not logged in"*)
+      next_step="Sign in \`claude\` on the self-hosted runner (\`sudo -u ci claude login\`) or set \`CLAUDE_CODE_OAUTH_TOKEN\` (\`gaffer auth claude $repo\`), then re-run the workflow."
+      ;;
+  esac
   printf '<!-- %s-failed -->\n\n%s\n\n%s\n%s\n' "$marker" \
-    "The review did not finish (${WHY:-no result}), so this PR has not been reviewed. Re-run the workflow." \
+    "The review did not finish ($why), so this PR has not been reviewed. $next_step" \
     "$footer" "$head_line" > "$body"
   comment
   set_status error "The review did not finish"

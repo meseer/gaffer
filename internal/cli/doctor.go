@@ -160,7 +160,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 			if secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
 				check("CLAUDE_CODE_OAUTH_TOKEN", nil, "configured")
 			} else {
-				warn("CLAUDE_CODE_OAUTH_TOKEN", "not set (Claude Actions reviewer will be skipped)")
+				warn("CLAUDE_CODE_OAUTH_TOKEN", "not set (uses local runner 'claude' login if present, or run `gaffer auth claude "+repo+"`)")
 			}
 		}
 	}

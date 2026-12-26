@@ -18,7 +18,10 @@
 
 2. **Reviewer (default `["antigravity", "claude"]`; Codex is opt-in):**
    - **Antigravity (`agy`):** Runs on a self-hosted macOS ARM64 runner (same-repo PRs only) inside `--sandbox` with `persist-credentials: false`, zero GitHub token, and a `PreToolUse` read-only gate (`modules/review/agy_gate.py`) written outside the workspace.
-   - **Claude Actions:** Runs via `anthropics/claude-code-action` on `ubuntu-latest` (or `CLAUDE_RUNNER`) with read-only `--allowedTools` / `--disallowedTools`. If `CLAUDE_CODE_OAUTH_TOKEN` is unset, it skips cleanly (`no token`).
+   - **Claude (`claude` CLI or Claude Actions):**
+     - **With `CLAUDE_CODE_OAUTH_TOKEN`:** runs via `anthropics/claude-code-action` on `ubuntu-latest` (or `CLAUDE_RUNNER` / `REVIEW_RUNNER`) with read-only `--allowedTools` / `--disallowedTools`. Run `gaffer auth claude <owner/repo>` for 1-click browser setup.
+     - **Zero-secret native local mode (self-hosted runner, same-repo PRs only):** when `CLAUDE_CODE_OAUTH_TOKEN` is unset on a self-hosted runner that has `claude` logged in locally, runs `claude -p` directly with `persist-credentials: false`, `.claude/` removed from the PR checkout, and `--permission-mode dontAsk --setting-sources user --strict-mcp-config --disable-slash-commands --no-session-persistence`.
+     - If neither a token nor a local self-hosted `claude` CLI is available, Claude skips cleanly (`no token`).
    - **Codex (opt-in via `backends: '["antigravity","claude","codex"]'`):** Runs on a self-hosted macOS ARM64 runner (same-repo PRs only) from a clean temp directory over a `git archive HEAD` snapshot (no `.git` metadata or PR hooks), with read-only permissions and `network.enabled=false`.
    - **Same-provider fallback:** If all cross-provider reviewers fail, lack tokens, or hit usage limits, the demoted author provider runs as a last resort so PRs aren't stranded, and `Verdict` marks the comment footer explicitly as `same-provider review (author: <provider>)`. When no author signal is present, the default order runs and the footer notes `author: unknown`.
 
