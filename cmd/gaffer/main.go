@@ -8,9 +8,10 @@ import (
 	"syscall"
 
 	"github.com/meseer/gaffer/internal/cli"
+	"github.com/meseer/gaffer/internal/term"
 )
 
-// version is overridden at build time via -ldflags "-X main.version=v1.x.y".
+// version is overridden at build time via -ldflags "-X main.version=v0.x.y".
 var version = "dev"
 
 func main() {
@@ -19,7 +20,8 @@ func main() {
 
 	app := cli.NewApp(version)
 	if err := app.Run(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintf(os.Stderr, "gaffer: %v\n", err)
+		st := term.ForWriter(os.Stderr)
+		fmt.Fprintf(os.Stderr, "%s %v\n", st.BoldRed("gaffer:"), err)
 		os.Exit(1)
 	}
 }

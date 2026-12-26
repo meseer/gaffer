@@ -225,6 +225,47 @@ func TestAddCustomCIUserUsesDynamicHomeForSourceRunnerAndFallbackPath(t *testing
 	}
 }
 
+func TestAddResolvesRelativeSourceRunnerToAbsPath(t *testing.T) {
+	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
+	relDir := "./custom-runner"
+	wantAbs, err := filepath.Abs(relDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"gh api repos/meseer/fistful-api":                 `{"full_name":"meseer/fistful-api","private":true,"default_branch":"main"}`,
+			"id ci":                                           "uid=502(ci)",
+			"gh api repos/actions/runner/releases/latest":     releaseJSON,
+			"gh api repos/meseer/fistful-api/actions/runners": `{"runners":[{"id":1,"name":"fistful-api-ci","status":"online"}]}`,
+		},
+		errs: map[string]error{
+			"launchctl print system/gaffer.runner.fistful-api": fmt.Errorf("not loaded"),
+		},
+	}
+	mgr := Manager{Exec: fx, GH: gh.Client{Exec: fx}, LaunchDaemonsDir: t.TempDir(), Arch: "arm64"}
+	if err := mgr.Add(context.Background(), AddOptions{
+		Repo:            "meseer/fistful-api",
+		SourceRunnerDir: relDir,
+		Out:             &bytes.Buffer{},
+		OnlineTimeout:   time.Second,
+		PollInterval:    10 * time.Millisecond,
+	}); err != nil {
+		t.Fatalf("Add with relative SourceRunnerDir failed: %v", err)
+	}
+	wantCmd := "sudo -u ci cp " + filepath.Join(wantAbs, ".path") + " /Users/ci/runners/fistful-api/.path"
+	found := false
+	for _, cmd := range fx.runs {
+		if cmd == wantCmd {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected absolute source-runner copy %q; runs:\n%s", wantCmd, strings.Join(fx.runs, "\n"))
+	}
+}
+
 func TestAddFailsWithoutSettingReviewRunnerWhenNeverOnline(t *testing.T) {
 	releaseJSON := `{"tag_name":"v2.323.0","assets":[{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r.tar.gz","digest":"sha256:` + strings.Repeat("a", 64) + `"}]}`
 	fx := &fakeExec{

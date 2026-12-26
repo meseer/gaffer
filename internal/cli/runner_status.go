@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"text/tabwriter"
 	"time"
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/status"
+	"github.com/meseer/gaffer/internal/term"
 )
 
 func (a *App) runRunnerStatus(ctx context.Context, args []string) error {
@@ -71,33 +71,62 @@ func (a *App) runRunnerStatus(ctx context.Context, args []string) error {
 			fmt.Fprint(a.Out, status.FormatWatch(snap, now))
 			return nil
 		}
-		fmt.Fprintln(a.Out, status.FormatShort(snap, now))
+		st := term.ForWriter(a.Out)
+		summary := status.FormatShort(snap, now)
+		summaryStyle := st.Green
+		for _, p := range snap.Problems {
+			if p.Severity == "error" {
+				summaryStyle = st.Red
+				break
+			}
+			if p.Severity == "warning" {
+				summaryStyle = st.Yellow
+			}
+		}
+		if len(snap.Runners) == 0 && len(snap.Problems) == 0 {
+			summaryStyle = st.Dim
+		}
+		fmt.Fprintln(a.Out, summaryStyle(summary))
 		if len(snap.Runners) > 0 {
 			fmt.Fprintln(a.Out)
-			tw := tabwriter.NewWriter(a.Out, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "RUNNER\tREPO\tSTATUS\tQUEUED\tACTIVE JOB")
+			var rows [][]term.Cell
 			for _, r := range snap.Runners {
 				state := r.Status
+				stateStyle := st.Red
 				if r.Status == "online" {
 					if r.Busy {
 						state = "busy"
+						stateStyle = st.Yellow
 					} else {
 						state = "idle"
+						stateStyle = st.Green
 					}
+				} else if r.Status == "error" {
+					stateStyle = st.Yellow
 				}
-				jobDesc := "-"
+				queuedCell := term.Cell{Text: fmt.Sprintf("%d", r.Queued), Style: st.Dim}
+				if r.Queued > 0 {
+					queuedCell.Style = st.Yellow
+				}
+				jobCell := term.Cell{Text: "-", Style: st.Dim}
 				if r.Job != nil {
 					ref := r.Job.Branch
 					if r.Job.PR != nil {
 						ref = fmt.Sprintf("PR #%d", *r.Job.PR)
 					}
-					jobDesc = fmt.Sprintf("%s %s (%s)", r.Job.Workflow, r.Job.Name, ref)
+					jobCell = term.Plain(fmt.Sprintf("%s %s (%s)", r.Job.Workflow, r.Job.Name, ref))
 				} else if r.Error != "" {
-					jobDesc = r.Error
+					jobCell = term.Cell{Text: r.Error, Style: st.Red}
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\n", r.Name, r.Repo, state, r.Queued, jobDesc)
+				rows = append(rows, []term.Cell{
+					term.Plain(r.Name),
+					term.Plain(r.Repo),
+					{Text: state, Style: stateStyle},
+					queuedCell,
+					jobCell,
+				})
 			}
-			return tw.Flush()
+			term.WriteTable(a.Out, st, []string{"RUNNER", "REPO", "STATUS", "QUEUED", "ACTIVE JOB"}, rows)
 		}
 		return nil
 	}

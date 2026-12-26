@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/meseer/gaffer/internal/templates"
+	"github.com/meseer/gaffer/internal/term"
 )
 
 // EnableOptions controls workflow & config scaffolding in a caller repository.
@@ -131,6 +132,7 @@ func (a *App) Enable(opts EnableOptions) error {
 		)
 	}
 
+	st := term.ForWriter(a.Out)
 	for _, f := range files {
 		dest := filepath.Join(opts.Dir, f.rel)
 		content := f.literal
@@ -146,12 +148,12 @@ func (a *App) Enable(opts EnableOptions) error {
 		if exists {
 			if f.optional {
 				// F10: Never overwrite repo-owned agent instructions or gaffer.yml, even with --force.
-				fmt.Fprintf(a.Out, "skip  %s (already exists)\n", f.rel)
+				fmt.Fprintf(a.Out, "%s  %s %s\n", st.Yellow("skip"), f.rel, st.Dim("(already exists)"))
 				if f.rel == "AGENTS.md" {
-					fmt.Fprintf(a.Out, "      Make sure %s includes:\n", f.rel)
+					fmt.Fprintf(a.Out, "      %s\n", st.Dim("Make sure "+f.rel+" includes:"))
 					for _, line := range strings.Split(strings.TrimSpace(content), "\n") {
 						if strings.HasPrefix(line, "1.") || strings.HasPrefix(line, "2.") || strings.HasPrefix(line, "3.") {
-							fmt.Fprintf(a.Out, "        %s\n", line)
+							fmt.Fprintf(a.Out, "        %s\n", st.Dim(line))
 						}
 					}
 				}
@@ -159,15 +161,15 @@ func (a *App) Enable(opts EnableOptions) error {
 			}
 			if !opts.Force {
 				if prev, err := os.ReadFile(dest); err == nil && string(prev) == content {
-					fmt.Fprintf(a.Out, "ok    %s (already up to date)\n", f.rel)
+					fmt.Fprintf(a.Out, "%s    %s %s\n", st.Dim("ok"), f.rel, st.Dim("(already up to date)"))
 					continue
 				}
-				fmt.Fprintf(a.Out, "skip  %s (already exists with local edits; pass --force to overwrite)\n", f.rel)
+				fmt.Fprintf(a.Out, "%s  %s %s\n", st.Yellow("skip"), f.rel, st.Dim("(already exists with local edits; pass --force to overwrite)"))
 				continue
 			}
 		}
 		if opts.DryRun {
-			fmt.Fprintf(a.Out, "[dry-run] write %s\n", f.rel)
+			fmt.Fprintf(a.Out, "%s %s %s\n", st.Dim("[dry-run]"), st.Green("write"), f.rel)
 			continue
 		}
 		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
@@ -176,7 +178,7 @@ func (a *App) Enable(opts EnableOptions) error {
 		if err := os.WriteFile(dest, []byte(content), 0o644); err != nil {
 			return err
 		}
-		fmt.Fprintf(a.Out, "write %s\n", f.rel)
+		fmt.Fprintf(a.Out, "%s %s\n", st.Green("write"), f.rel)
 	}
 	return nil
 }

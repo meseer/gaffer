@@ -5,10 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"strings"
-	"text/tabwriter"
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/macos"
+	"github.com/meseer/gaffer/internal/term"
 )
 
 func (a *App) runRunner(ctx context.Context, args []string) error {
@@ -59,31 +59,44 @@ func (a *App) runRunner(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		st := term.ForWriter(a.Out)
 		if len(runners) == 0 {
-			fmt.Fprintln(a.Out, "No gaffer-managed LaunchDaemon runners found.")
+			fmt.Fprintln(a.Out, st.Dim("No gaffer-managed LaunchDaemon runners found."))
 			return nil
 		}
-		tw := tabwriter.NewWriter(a.Out, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(tw, "LABEL\tREPO\tDAEMON\tGITHUB")
+		var rows [][]term.Cell
 		for _, r := range runners {
-			daemon := "stopped"
+			daemonCell := term.Cell{Text: "stopped", Style: st.Red}
 			if r.DaemonUp {
-				daemon = "loaded"
+				daemonCell = term.Cell{Text: "loaded", Style: st.Green}
 			}
-			ghState := "unknown"
+			ghCell := term.Cell{Text: "unknown", Style: st.Dim}
 			if r.GitHub != nil {
-				ghState = r.GitHub.Status
-				if r.GitHub.Busy {
-					ghState += " (busy)"
+				text := r.GitHub.Status
+				style := st.Red
+				if r.GitHub.Status == "online" {
+					if r.GitHub.Busy {
+						text += " (busy)"
+						style = st.Yellow
+					} else {
+						style = st.Green
+					}
 				}
+				ghCell = term.Cell{Text: text, Style: style}
 			}
 			repo := r.Repo
 			if repo == "" {
 				repo = "-"
 			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", r.Label, repo, daemon, ghState)
+			rows = append(rows, []term.Cell{
+				term.Plain(r.Label),
+				term.Plain(repo),
+				daemonCell,
+				ghCell,
+			})
 		}
-		return tw.Flush()
+		term.WriteTable(a.Out, st, []string{"LABEL", "REPO", "DAEMON", "GITHUB"}, rows)
+		return nil
 
 	case "remove", "rm":
 		fs := flag.NewFlagSet("runner remove", flag.ContinueOnError)

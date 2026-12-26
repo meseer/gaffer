@@ -35,6 +35,9 @@ func (OSRunner) LookPath(file string) (string, error) {
 
 func (OSRunner) Output(ctx context.Context, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
+	// Output is machine-parsed (e.g. `gh api` JSON); prevent caller CLICOLOR_FORCE
+	// from injecting ANSI escape codes into subprocess stdout.
+	cmd.Env = append(os.Environ(), "NO_COLOR=1", "CLICOLOR_FORCE=0")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
