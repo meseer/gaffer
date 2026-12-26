@@ -5,12 +5,21 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 from datetime import datetime
 from pathlib import Path
 
 STOPPED = {"failure", "cancelled", "timed_out"}
+
+
+def trusted_review_authors(owner: str, env=os.environ) -> set[str]:
+    authors = {"github-actions[bot]", owner}
+    for entry in (env.get("GAFFER_BOT_LOGIN") or "").split(","):
+        if entry.strip():
+            authors.add(entry.strip())
+    return authors
 
 
 def _gh(args: list[str], cwd: Path | None = None) -> str:
@@ -50,10 +59,11 @@ def merged_prs(repo: str, since: str, review_marker: str = "gaffer-review-data",
         if pr["mergedAt"] <= since:
             continue
         comments = json.loads(_gh(["api", f"repos/{repo}/issues/{pr['number']}/comments", "--paginate"], cwd=cwd))
+        trusted = trusted_review_authors(owner)
         rounds = [
             data
             for c in comments
-            if c.get("user", {}).get("login") in ("github-actions[bot]", owner)
+            if c.get("user", {}).get("login") in trusted
             for data in [_hidden_payload(c.get("body") or "", review_marker)]
             if data is not None
         ]

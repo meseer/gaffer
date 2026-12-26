@@ -100,6 +100,33 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("github_token: ${{ steps.avail.outputs.mode == 'action' && github.token || '' }}", wf)
         self.assertIn("'none'", wf)
 
+    def test_github_app_token_action_is_sha_pinned_and_never_passed_to_model_jobs(self):
+        """GitHub App identity mints least-privilege tokens via SHA-pinned action, falls back on error, and never leaks keys to model jobs."""
+        action = read("actions/github-token/action.yml")
+        self.assertRegex(action, r"actions/create-github-app-token@[0-9a-f]{40}")
+        self.assertIn("continue-on-error: true", action)
+        self.assertIn("permission-contents:", action)
+        self.assertIn("permission-issues:", action)
+        self.assertIn("permission-pull-requests:", action)
+        self.assertIn("permission-statuses:", action)
+        self.assertIn("permission-actions:", action)
+        # Verify AI model jobs in review.yml and steward.yml do not reference GAFFER_APP_PRIVATE_KEY.
+        review_wf = read(".github/workflows/review.yml")
+        model_slice = review_wf[review_wf.index("\n  antigravity:"):review_wf.index("\n  report:")]
+        self.assertNotIn("GAFFER_APP_PRIVATE_KEY", model_slice)
+        steward_wf = read(".github/workflows/steward.yml")
+        steward_model_slice = steward_wf[steward_wf.index("\n  antigravity:"):steward_wf.index("\n  publish:")]
+        self.assertNotIn("GAFFER_APP_PRIVATE_KEY", steward_model_slice)
+
+    def test_prepare_failure_step_has_gh_token(self):
+        """F2: Report prepare failure step must define GH_TOKEN so prepare failures post commit status."""
+        review_wf = read(".github/workflows/review.yml")
+        step_idx = review_wf.index("- name: Report prepare failure on commit status")
+        next_job_idx = review_wf.index("\n  antigravity:", step_idx)
+        step_block = review_wf[step_idx:next_job_idx]
+        self.assertIn("GH_TOKEN:", step_block)
+        self.assertIn("github.token", step_block)
+
     def test_all_python_modules_declare_future_annotations(self):
         """F4: Every Python file in modules/ parses and imports cleanly on macOS Python 3.9."""
         for dirpath, _, filenames in os.walk(os.path.join(ROOT, "modules")):

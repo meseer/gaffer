@@ -1,0 +1,48 @@
+# Posting as `gaffer[bot]` (optional GitHub App identity)
+
+By default, `gaffer` works with zero extra setup using `GITHUB_TOKEN`, so PR comments, commit statuses, and steward issues appear under **`github-actions[bot]`**.
+
+If you want reviews and steward reports to appear under Gaffer's own GitHub identity (**`gaffer[bot]`** with its own name, avatar, and `[bot]` badge), create a personal GitHub App (~2 minutes) and configure two repository secrets:
+
+## 1. Create the GitHub App
+
+Go to **GitHub → Settings → Developer settings → GitHub Apps → New GitHub App**:
+
+- **GitHub App name:** `gaffer` (or `<your-handle>-gaffer` if `gaffer` is taken — its slug becomes `<slug>[bot]`)
+- **Homepage URL:** `https://github.com/meseer/gaffer`
+- **Webhook:** uncheck **Active** (not needed)
+- **Repository permissions:**
+  - **Contents:** Read-only
+  - **Pull requests:** Read and write
+  - **Issues:** Read and write
+  - **Commit statuses:** Read and write
+  - **Actions:** Read and write *(needed for `review-retry` to re-run rate-limited rounds)*
+- **Where can this GitHub App be installed?** Only on this account
+- Optional: upload an avatar image, then click **Create GitHub App**.
+
+## 2. Generate a private key and install the App
+
+1. On the App's settings page, copy the **Client ID** (`Iv...`) or numeric **App ID**.
+2. Click **Generate a private key** (downloads a `.pem` file).
+3. Click **Install App** and install it on your repositories (or "All repositories").
+
+## 3. Add the two secrets to caller repositories
+
+```bash
+gh secret set GAFFER_APP_ID --body "<Client ID or App ID>" --repo <owner/repo>
+gh secret set GAFFER_APP_PRIVATE_KEY --repo <owner/repo> < /path/to/gaffer.private-key.pem
+
+# Optional (recommended): also set a plain repo variable with the App's bot login
+# so prior App comments remain recognized on fallback or Dependabot runs (which receive no secrets):
+gh variable set GAFFER_BOT_LOGIN --body "<app-slug>[bot]" --repo <owner/repo>
+```
+
+> **Release requirement:** Passing `GAFFER_APP_ID` and `GAFFER_APP_PRIVATE_KEY` in a caller workflow requires a `gaffer` release that declares those secrets (`v0.2.0+` / updated `@v0`). GitHub rejects undeclared secrets on older pinned refs with `startup_failure`.
+
+## How `gaffer` uses it
+
+- Trusted write/API jobs (`Prepare`, `Verdict`, `Retry`, `Due`, `Gather`, `Publish`) call `actions/github-token`, which mints a short-lived installation token via `actions/create-github-app-token` downscoped to only the permissions that job needs (`permission-*`), and automatically revokes it when the job finishes.
+- **Graceful fallback:** If minting the App token fails (revoked key, missing installation, pending permission change), `actions/github-token` emits a warning and falls back to `GITHUB_TOKEN` (`github-actions[bot]`) rather than blocking reviews.
+- **AI model jobs (`Antigravity`, `Codex`, `Claude`) never receive the App key or installation token.**
+- Both `review` (`context.sh`, `review-prepare`) and `steward` (`sources/github.py`, `trackers/github.py`) trust comments from both `github-actions[bot]` and `<app-slug>[bot]` (`GAFFER_BOT_LOGIN`) so migrating an existing repository preserves full review and steward history.
+- When `GAFFER_APP_ID` or `GAFFER_APP_PRIVATE_KEY` is unset, every workflow falls back automatically to `GITHUB_TOKEN`.

@@ -40,17 +40,18 @@ bash "$tier_script" < "$out/files.txt" > "$out/tier.txt"
 
 gh api "repos/$repo/issues/$number/comments" --paginate | jq -s 'add // []' > "$out/comments.json"
 
-# Comments carrying the review marker on their own line from github-actions[bot]
-# or the repo owner are labelled "reviewer" so the model distinguishes prior
-# review rounds from author replies.
-jq -r --arg owner "${repo%%/*}" --arg marker "$marker" '.[] |
-  (if (.user.login == "github-actions[bot]" or .user.login == $owner)
+# Comments carrying the review marker on their own line from github-actions[bot],
+# the configured GitHub App bot (GAFFER_BOT_LOGIN), or the repo owner are labelled
+# "reviewer" so the model distinguishes prior review rounds from author replies.
+bot_login=${GAFFER_BOT_LOGIN:-github-actions[bot]}
+jq -r --arg owner "${repo%%/*}" --arg bot "$bot_login" --arg marker "$marker" '.[] |
+  (if (.user.login == "github-actions[bot]" or .user.login == $bot or .user.login == $owner)
       and (.body | test("(?m)^<!-- " + $marker))
    then "reviewer" else .user.login end) as $who |
   "### \($who) at \(.created_at)\n\n\(.body)\n\n---\n"' "$out/comments.json" > "$out/thread.md"
 
-earlier=$(jq --arg owner "${repo%%/*}" --arg marker "$marker" '
-  [.[] | select((.user.login == "github-actions[bot]" or .user.login == $owner)
+earlier=$(jq --arg owner "${repo%%/*}" --arg bot "$bot_login" --arg marker "$marker" '
+  [.[] | select((.user.login == "github-actions[bot]" or .user.login == $bot or .user.login == $owner)
                 and (.body | test("(?m)^<!-- " + $marker + " -->\\s*$")))] | length
 ' "$out/comments.json")
 echo $((earlier + 1)) > "$out/round.txt"

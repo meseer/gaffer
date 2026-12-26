@@ -22,9 +22,18 @@ def _gh(args: list[str]) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
 
 
+def trusted_comment_authors(env=os.environ) -> frozenset[str]:
+    """Trusted bot logins for steward reports and debt keys (always includes github-actions[bot] plus GAFFER_BOT_LOGIN)."""
+    authors = {TRUSTED_COMMENT_AUTHOR}
+    for entry in (env.get("GAFFER_BOT_LOGIN") or "").split(","):
+        if entry.strip():
+            authors.add(entry.strip())
+    return frozenset(authors)
+
+
 def _is_trusted_comment(comment: dict) -> bool:
-    """Only trust comments posted by GitHub Actions (GITHUB_TOKEN) so strangers cannot forge data blocks or keys."""
-    return (comment.get("user") or {}).get("login") == TRUSTED_COMMENT_AUTHOR
+    """Only trust comments posted by GitHub Actions or the configured gaffer GitHub App bot."""
+    return (comment.get("user") or {}).get("login") in trusted_comment_authors()
 
 
 class GitHubTracker:
