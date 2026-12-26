@@ -60,9 +60,9 @@ func TestGenerateDependabotYMLDetectsEcosystemsAndDeduplicatesGradleSubmodules(t
 		}
 	}
 	mustWrite("go.mod", "module example.test/app\n")
-	mustWrite("web/package.json", `{"name":"web","workspaces":["packages/*"]}`+"\n")
-	mustWrite("web/packages/ui/package.json", `{"name":"ui"}`+"\n") // under npm workspace root, skipped
-	mustWrite("web/node_modules/pkg/package.json", "{}\n")          // ignored
+	mustWrite("web/package.json", `{"name":"web","workspaces":["packages/*"],"dependencies":{"@noble/post-quantum":"^0.8.1","zod":"^4.6.7"},"devDependencies":{"@hey-api/openapi-ts":"~0.99.0"}}`+"\n")
+	mustWrite("web/packages/ui/package.json", `{"name":"ui","dependencies":{"pre-v1-ui":"0.2.3"}}`+"\n") // under npm workspace root, skipped as separate entry but 0.x dep collected
+	mustWrite("web/node_modules/pkg/package.json", "{}\n")                                                // ignored
 	mustWrite("android/settings.gradle.kts", "rootProject.name = \"app\"\n")
 	mustWrite("android/app/build.gradle.kts", "plugins {}\n") // under android root, skipped
 	mustWrite("actions/review/action.yml", "name: review\n")
@@ -71,10 +71,15 @@ func TestGenerateDependabotYMLDetectsEcosystemsAndDeduplicatesGradleSubmodules(t
 	for _, want := range []string{
 		"package-ecosystem: github-actions",
 		"- /actions/*",
+		"actions:\n        update-types: [minor, patch]",
 		"package-ecosystem: gomod",
 		"directory: /",
 		"package-ecosystem: npm",
 		"directory: /web",
+		"exclude-patterns:",
+		"- '@hey-api/openapi-ts'",
+		"- '@noble/post-quantum'",
+		"- pre-v1-ui",
 		"package-ecosystem: gradle",
 		"directory: /android",
 		"default-days: 5",
@@ -82,6 +87,9 @@ func TestGenerateDependabotYMLDetectsEcosystemsAndDeduplicatesGradleSubmodules(t
 		if !strings.Contains(yml, want) {
 			t.Errorf("generated dependabot.yml missing %q:\n%s", want, yml)
 		}
+	}
+	if strings.Contains(yml, "- zod") {
+		t.Errorf("1.x+ dependency zod must not be excluded from npm group:\n%s", yml)
 	}
 	if strings.Contains(yml, "node_modules") {
 		t.Errorf("generated dependabot.yml must skip node_modules:\n%s", yml)

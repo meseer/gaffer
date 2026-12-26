@@ -341,6 +341,28 @@ func TestAuthAppCreatesOnceAndReusesAcrossRepos(t *testing.T) {
 	if gotOrg != "acme" {
 		t.Fatalf("F2: expected Organization=acme in ManifestSpec, got %q", gotOrg)
 	}
+
+	// Verify GAFFER_APP_* auto-mirrors to Dependabot secrets when .github/dependabot.yml exists.
+	fxDep := &authStubExec{
+		outputs: map[string]string{
+			"gh secret list --repo meseer/gaffer --json name":                       `[]`,
+			"gh api repos/meseer/gaffer/contents/.github/dependabot.yml --jq .type": "file\n",
+		},
+	}
+	var outDep bytes.Buffer
+	appDep := &App{Version: "test", HomeDir: home, Exec: fxDep, In: strings.NewReader(""), Out: &outDep, Err: &bytes.Buffer{}}
+	if err := appDep.Run(context.Background(), []string{"auth", "app", "meseer/gaffer", "--dir", t.TempDir()}); err != nil {
+		t.Fatalf("auth app dependabot mirror failed: %v", err)
+	}
+	if fxDep.capturedIn["gh secret set GAFFER_APP_ID --app dependabot --repo meseer/gaffer"] != "Iv23liREVIEW" {
+		t.Fatalf("expected GAFFER_APP_ID mirrored to Dependabot secrets, captured: %v", fxDep.capturedIn)
+	}
+	if !strings.Contains(fxDep.capturedIn["gh secret set GAFFER_APP_PRIVATE_KEY --app dependabot --repo meseer/gaffer"], "REVIEW_KEY") {
+		t.Fatalf("expected GAFFER_APP_PRIVATE_KEY mirrored to Dependabot secrets")
+	}
+	if !strings.Contains(outDep.String(), "Actions + Dependabot") {
+		t.Fatalf("expected Actions + Dependabot confirmation, got:\n%s", outDep.String())
+	}
 }
 
 func TestAuthClaudeInteractiveCapturesTokenFromClaudeSetupToken(t *testing.T) {
