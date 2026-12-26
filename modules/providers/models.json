@@ -15,5 +15,9 @@
       "codex": { "model": "gpt-6.2-sol", "effort": "medium" },
       "claude": { "model": "opus", "effort": "medium", "turns": 25 }
     }
+  },
+  "steward": {
+    "antigravity": { "model": "gemini-4-neon-high" },
+    "claude": { "model": "opus", "effort": "medium", "turns": 150 }
   }
 }

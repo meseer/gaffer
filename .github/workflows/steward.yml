@@ -1,0 +1,298 @@
+# Reusable weekly architecture steward workflow (docs/steward.md).
+#
+# Three phases keep the model strictly read-only:
+#   - `due` / `gather` read GitHub/Linear/Cloudflare metrics and previous reports.
+#   - `antigravity` (zero secrets, contents: read) / `claude` (read-only) analyse the repo.
+#   - `publish` validates the JSON output and writes the report + debt issues.
+
+name: Gaffer Steward
+
+on:
+  workflow_call:
+    inputs:
+      area:
+        description: Optional area name to deep-read instead of the ISO-week rotation
+        type: string
+        required: false
+        default: ''
+      tick:
+        description: Treat a manual dispatch as a scheduled tick (evaluated by due.py)
+        type: boolean
+        required: false
+        default: false
+      workflow:
+        description: Caller workflow filename inspected by due.py
+        type: string
+        required: false
+        default: steward.yml
+      tracker:
+        description: Override tracker (auto, github, linear); empty uses .github/gaffer.yml or auto
+        type: string
+        required: false
+        default: ''
+      backend:
+        description: Override backend (auto, antigravity, claude); empty uses .github/gaffer.yml or auto
+        type: string
+        required: false
+        default: ''
+      linear_team:
+        description: Optional Linear team key (e.g. PIT) when tracker is linear
+        type: string
+        required: false
+        default: ''
+      linear_project:
+        description: Optional Linear project name (default Codebase health)
+        type: string
+        required: false
+        default: ''
+      review_marker:
+        description: Optional review data comment marker (default gaffer-review-data)
+        type: string
+        required: false
+        default: ''
+      cloudflare_account:
+        description: Optional Cloudflare account ID for weekly usage analytics
+        type: string
+        required: false
+        default: ''
+      cloudflare_api_script:
+        description: Optional Cloudflare Worker script name standing for API traffic
+        type: string
+        required: false
+        default: ''
+      runner:
+        description: JSON runner label for Due/Gather/Publish; defaults to vars.STEWARD_RUNNER, vars.REVIEW_RUNNER, or "ubuntu-latest"
+        type: string
+        required: false
+        default: ''
+      antigravity_runner:
+        description: JSON runner labels for Antigravity; defaults to vars.ANTIGRAVITY_RUNNER, vars.STEWARD_RUNNER, vars.REVIEW_RUNNER, or self-hosted macOS ARM64
+        type: string
+        required: false
+        default: ''
+      claude_runner:
+        description: JSON runner labels for Claude Actions; defaults to vars.CLAUDE_RUNNER, vars.STEWARD_RUNNER, or "ubuntu-latest"
+        type: string
+        required: false
+        default: ''
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: Optional Claude Code OAuth token (required only when Claude runs)
+        required: false
+      LINEAR_STEWARD_CLIENT_ID:
+        description: Optional Linear OAuth app client ID (enables Linear tracker)
+        required: false
+      LINEAR_STEWARD_CLIENT_SECRET:
+        description: Optional Linear OAuth app client secret (enables Linear tracker)
+        required: false
+      CLOUDFLARE_ANALYTICS_TOKEN:
+        description: Optional read-only Cloudflare Account Analytics token
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  due:
+    name: Due
+    runs-on: ${{ fromJSON(inputs.runner || vars.STEWARD_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+    outputs:
+      run: ${{ steps.due.outputs.run }}
+      tracker: ${{ steps.due.outputs.tracker }}
+      use_antigravity: ${{ steps.due.outputs.use_antigravity }}
+      use_claude: ${{ steps.due.outputs.use_claude }}
+      agy_model: ${{ steps.due.outputs.agy_model }}
+      claude_model: ${{ steps.due.outputs.claude_model }}
+      claude_effort: ${{ steps.due.outputs.claude_effort }}
+      claude_turns: ${{ steps.due.outputs.claude_turns }}
+      config_json: ${{ steps.due.outputs.config_json }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LINEAR_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}
+      LINEAR_CLIENT_SECRET: ${{ secrets.LINEAR_STEWARD_CLIENT_SECRET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: config
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/gaffer.yml
+
+      - name: Check whether steward is due
+        id: due
+        uses: meseer/gaffer/actions/steward-due@v1
+        with:
+          config_dir: config
+          event: ${{ inputs.tick && 'schedule' || github.event_name }}
+          workflow: ${{ inputs.workflow }}
+          tracker: ${{ inputs.tracker }}
+          backend: ${{ inputs.backend || vars.STEWARD_BACKEND || '' }}
+          linear_team: ${{ inputs.linear_team }}
+          linear_project: ${{ inputs.linear_project }}
+          review_marker: ${{ inputs.review_marker }}
+          cloudflare_account: ${{ inputs.cloudflare_account }}
+          cloudflare_api_script: ${{ inputs.cloudflare_api_script }}
+
+  gather:
+    name: Gather
+    needs: due
+    if: ${{ needs.due.outputs.run == 'true' }}
+    runs-on: ${{ fromJSON(inputs.runner || vars.STEWARD_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LINEAR_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}
+      LINEAR_CLIENT_SECRET: ${{ secrets.LINEAR_STEWARD_CLIENT_SECRET }}
+      CLOUDFLARE_ANALYTICS_TOKEN: ${{ secrets.CLOUDFLARE_ANALYTICS_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Gather weekly context
+        uses: meseer/gaffer/actions/steward-gather@v1
+        with:
+          config_json: ${{ needs.due.outputs.config_json }}
+          out_dir: .steward-context
+          area: ${{ inputs.area }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: steward-context
+          path: .steward-context/
+          include-hidden-files: true
+          retention-days: 30
+
+  antigravity:
+    name: Analyse (Antigravity)
+    needs: [due, gather]
+    if: ${{ !cancelled() && needs.gather.result == 'success' && needs.due.outputs.use_antigravity == 'true' }}
+    runs-on: ${{ fromJSON(inputs.antigravity_runner || vars.ANTIGRAVITY_RUNNER || vars.STEWARD_RUNNER || vars.REVIEW_RUNNER || '["self-hosted", "macOS", "ARM64"]') }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.agy.outputs.result }}
+      usage: ${{ steps.agy.outputs.usage }}
+      limit_until: ${{ steps.agy.outputs.limit_until }}
+      reason: ${{ steps.agy.outputs.reason }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: steward-context
+          path: .steward-context
+
+      - name: Run Antigravity steward
+        id: agy
+        uses: meseer/gaffer/actions/steward-antigravity@v1
+        with:
+          model: ${{ needs.due.outputs.agy_model }}
+          allow_fallback: ${{ needs.due.outputs.use_claude == 'true' }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.agy.outputs.limit_until != '' && needs.due.outputs.use_claude != 'true' }}
+        with:
+          name: usage-limit-${{ steps.agy.outputs.limit_until }}
+          path: .usage-limit/
+          include-hidden-files: true
+          retention-days: 8
+
+  claude:
+    name: Analyse (Claude)
+    needs: [due, gather, antigravity]
+    if: >-
+      !cancelled() && needs.gather.result == 'success' &&
+      needs.due.outputs.use_claude == 'true' &&
+      needs.antigravity.outputs.result == ''
+    runs-on: ${{ fromJSON(inputs.claude_runner || vars.CLAUDE_RUNNER || vars.STEWARD_RUNNER || '"ubuntu-latest"') }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      result: ${{ steps.claude.outputs.result }}
+      usage: ${{ steps.claude.outputs.usage }}
+      limit_until: ${{ steps.claude.outputs.limit_until }}
+      reason: ${{ steps.token.outputs.present != 'true' && 'no token' || steps.claude.outputs.reason }}
+    steps:
+      - name: Check Claude OAuth token
+        id: token
+        env:
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+        run: |
+          echo "present=$HAS_TOKEN" >> "$GITHUB_OUTPUT"
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice::CLAUDE_CODE_OAUTH_TOKEN is not configured; skipping Claude steward analysis."
+          fi
+
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - if: steps.token.outputs.present == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: steward-context
+          path: .steward-context
+
+      - name: Run Claude steward
+        id: claude
+        if: steps.token.outputs.present == 'true'
+        uses: meseer/gaffer/actions/steward-claude@v1
+        with:
+          model: ${{ needs.due.outputs.claude_model }}
+          effort: ${{ needs.due.outputs.claude_effort }}
+          turns: ${{ needs.due.outputs.claude_turns }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          allow_fallback: 'false'
+
+      - name: Record Antigravity usage limit if Claude had no token
+        if: ${{ !cancelled() && steps.token.outputs.present != 'true' && needs.antigravity.outputs.limit_until != '' }}
+        run: |
+          mkdir -p .usage-limit
+          echo "Antigravity hit usage limit; Claude OAuth token not configured." > .usage-limit/message.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && (steps.claude.outputs.limit_until != '' || (steps.token.outputs.present != 'true' && needs.antigravity.outputs.limit_until != '')) }}
+        with:
+          name: usage-limit-${{ steps.claude.outputs.limit_until || needs.antigravity.outputs.limit_until }}
+          path: .usage-limit/
+          include-hidden-files: true
+          retention-days: 8
+
+  publish:
+    name: Publish
+    needs: [due, gather, antigravity, claude]
+    if: ${{ !cancelled() && needs.gather.result == 'success' }}
+    runs-on: ${{ fromJSON(inputs.runner || vars.STEWARD_RUNNER || vars.REVIEW_RUNNER || '"ubuntu-latest"') }}
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LINEAR_CLIENT_ID: ${{ secrets.LINEAR_STEWARD_CLIENT_ID }}
+      LINEAR_CLIENT_SECRET: ${{ secrets.LINEAR_STEWARD_CLIENT_SECRET }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: steward-context
+          path: .steward-context
+
+      - name: Publish report and debt issues
+        uses: meseer/gaffer/actions/steward-publish@v1
+        with:
+          result: ${{ needs.antigravity.outputs.result || needs.claude.outputs.result }}
+          context_dir: .steward-context
+          usage: ${{ needs.antigravity.outputs.result != '' && needs.antigravity.outputs.usage || needs.claude.outputs.usage }}

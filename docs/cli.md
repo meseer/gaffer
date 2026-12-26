@@ -26,10 +26,11 @@ Flags: `--dir`, `--ref v1` (or `v1.0.0-rc1`), `--with-config`, `--skip-runner`, 
 
 ### `gaffer enable [flags] <module>[,<module>...]`
 
-Writes thin caller workflow files (currently `review`) without overwriting customized files unless `--force` is passed:
+Writes thin caller workflow files (`review`, `steward`) without overwriting customized files unless `--force` is passed (`AGENTS.md`, `CLAUDE.md`, and `.github/gaffer.yml` are never overwritten):
 
 ```bash
 gaffer enable review
+gaffer enable review,steward
 gaffer enable --ref v1.0.0-rc1 --with-config review
 ```
 

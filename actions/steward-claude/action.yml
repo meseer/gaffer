@@ -1,0 +1,97 @@
+name: Gaffer Steward with Claude Actions
+description: Run a read-only weekly architecture steward analysis using Claude Code in GitHub Actions.
+
+inputs:
+  model:
+    required: true
+  effort:
+    required: true
+  turns:
+    required: true
+  claude_code_oauth_token:
+    required: true
+  github_token:
+    required: true
+  allow_fallback:
+    required: false
+    default: 'false'
+
+outputs:
+  result:
+    value: ${{ steps.claude.outputs.structured_output }}
+  usage:
+    value: ${{ steps.usage.outputs.line }}
+  limit_until:
+    value: ${{ steps.limit.outputs.until }}
+  reason:
+    value: ${{ steps.claude.outputs.structured_output != '' && 'ok' || steps.limit.outputs.reason || 'failed' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare JSON schema
+      id: schema
+      shell: bash
+      run: |
+        {
+          echo 'json<<EOF'
+          jq -c . .steward-context/config/.gaffer/schema.json | sed "s/'/’/g"
+          echo 'EOF'
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Run Claude Code steward
+      id: claude
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # main, 2026-12-21: Claude Code 2.1.354
+      with:
+        claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
+        github_token: ${{ inputs.github_token }}
+        prompt: |
+          This is the weekly architecture steward run for ${{ github.repository }}.
+          Your instructions are in .steward-context/config/.gaffer/prompt.md.
+          Read that file first and follow it exactly. Return your result in the
+          structured output; do not post anything to GitHub or Linear yourself.
+        claude_args: |
+          --model ${{ inputs.model }}
+          --effort ${{ inputs.effort }}
+          --max-turns ${{ inputs.turns }}
+          --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(wc:*)"
+          --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch,Agent,Task"
+          --json-schema '${{ steps.schema.outputs.json }}'
+
+    - name: Note a usage limit
+      id: limit
+      if: ${{ !cancelled() && steps.claude.outcome == 'failure' }}
+      shell: bash
+      run: |
+        file="$RUNNER_TEMP/claude-execution-output.json"
+        [ -f "$file" ] || exit 0
+        text=$(jq -r '[.[] | select(.type == "result" and .is_error == true) | .result // empty] | last // empty' "$file")
+        echo "::error::The steward session ended with: $(jq -c '[.[] | select(.type == "result")] | last | {subtype, is_error, result, errors, num_turns}' "$file" | head -c 2000)"
+        if grep -qiE 'hit your .*limit|rate.limit|quota|429' <<< "$text"; then
+          until=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/limit.py" <<< "$text")
+          mkdir -p .usage-limit && printf '%s\n' "$text" > .usage-limit/message.txt
+          echo "until=$until" >> "$GITHUB_OUTPUT"
+          echo "reason=quota limit" >> "$GITHUB_OUTPUT"
+        else
+          echo "reason=failed" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Record usage
+      id: usage
+      if: ${{ !cancelled() && steps.claude.outputs.execution_file != '' }}
+      shell: bash
+      env:
+        FILE: ${{ steps.claude.outputs.execution_file }}
+      run: |
+        line=$(jq -r '
+          ([.[] | select(.type == "assistant" and .message.usage and ((.message.model // "") | startswith("<") | not))]
+            | unique_by(.message.id)
+            | map(.message.usage | (.input_tokens // 0) + (.cache_creation_input_tokens // 0) + (.output_tokens // 0))
+            | add // 0) as $uncached |
+          [.[] | select(.type == "result")] | last // {} |
+          "~$\(.total_cost_usd // 0 | . * 100 | round / 100) · \(.num_turns // "?") turns · " +
+          "\($uncached / 1000 | floor)k uncached · \((.duration_ms // 0) / 1000 | floor)s"
+        ' "$FILE" 2>/dev/null || echo "usage unavailable")
+        echo "line=$line" >> "$GITHUB_OUTPUT"
+        echo "Usage: $line" >> "$GITHUB_STEP_SUMMARY"

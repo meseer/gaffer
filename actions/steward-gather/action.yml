@@ -1,0 +1,54 @@
+name: Gaffer Steward Gather
+description: Collect weekly metrics, merged PRs, open debt, deep-read area, and optional Cloudflare usage.
+
+inputs:
+  config_json:
+    required: true
+  out_dir:
+    required: false
+    default: .steward-context
+  area:
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Gather steward context and trusted docs
+      shell: bash
+      env:
+        GH_REPO: ${{ github.repository }}
+        CONFIG_JSON: ${{ inputs.config_json }}
+        OUT_DIR: ${{ inputs.out_dir }}
+        AREA: ${{ inputs.area }}
+      run: |
+        set -euo pipefail
+        modules="$GITHUB_ACTION_PATH/../../modules"
+        mkdir -p "$OUT_DIR/config/.gaffer" "$OUT_DIR/config/docs"
+        printf '%s' "$CONFIG_JSON" > "$OUT_DIR/config/.gaffer/steward-config.json"
+
+        cp "$modules/steward/schema.json" "$OUT_DIR/config/.gaffer/schema.json"
+        if [ -f .github/steward/schema.json ]; then
+          cp .github/steward/schema.json "$OUT_DIR/config/.gaffer/schema.json"
+        fi
+        if [ -f .github/steward/prompt.md ]; then
+          cp .github/steward/prompt.md "$OUT_DIR/config/.gaffer/prompt.md"
+        else
+          cp "$modules/steward/prompt-base.md" "$OUT_DIR/config/.gaffer/prompt.md"
+          if [ -f .github/steward/instructions.md ]; then
+            printf '\n\n## Repository-specific steward instructions\n\n' >> "$OUT_DIR/config/.gaffer/prompt.md"
+            cat .github/steward/instructions.md >> "$OUT_DIR/config/.gaffer/prompt.md"
+          fi
+        fi
+
+        for f in README.md AGENTS.md CLAUDE.md; do
+          [ -f "$f" ] && cp "$f" "$OUT_DIR/config/$f"
+        done
+        for f in docs/*.md; do
+          [ -f "$f" ] && cp "$f" "$OUT_DIR/config/docs/"
+        done
+
+        python3 "$modules/steward/gather.py" "$OUT_DIR" \
+          --repo-root . \
+          --config "$OUT_DIR/config/.gaffer/steward-config.json" \
+          --area "$AREA"

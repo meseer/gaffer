@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["summary", "report", "next_refactor", "debt"],
+  "properties": {
+    "summary": {
+      "type": "string",
+      "description": "One line for the title of the report: the state of the week in plain words."
+    },
+    "report": {
+      "type": "string",
+      "description": "The health report in Markdown. Refer to debt issues as {{debt:key}}; publishing turns each into a link to its issue."
+    },
+    "next_refactor": {
+      "type": "string",
+      "description": "The key of the debt issue to fix next, or an empty string while the steward is reporting only or nothing is worth fixing."
+    },
+    "debt": {
+      "type": "array",
+      "description": "Changes to open debt and usage issues: new ones to open, open ones to update or close.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["key", "action", "title", "body", "kind", "standards"],
+        "properties": {
+          "key": {
+            "type": "string",
+            "description": "Stable kebab-case id (lowercase letters, digits, hyphens); existing key for update and close."
+          },
+          "action": {
+            "type": "string",
+            "enum": ["open", "update", "close"]
+          },
+          "title": { "type": "string" },
+          "body": {
+            "type": "string",
+            "description": "open: issue body. update: comment saying what changed. close: why it is done or no longer worth doing."
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["refactor", "guardrail", "standard", "docs", "usage"],
+            "description": "usage: a platform/Cloudflare usage regression, never chosen as next_refactor."
+          },
+          "standards": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

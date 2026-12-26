@@ -1,0 +1,132 @@
+name: Gaffer Steward with Antigravity
+description: Run a read-only sandboxed weekly architecture steward analysis using Antigravity (`agy`).
+
+inputs:
+  model:
+    required: true
+  allow_fallback:
+    required: false
+    default: 'true'
+
+outputs:
+  result:
+    value: ${{ steps.agy.outputs.structured_output }}
+  usage:
+    value: ${{ steps.usage.outputs.line }}
+  limit_until:
+    value: ${{ steps.limit.outputs.until }}
+  reason:
+    value: ${{ steps.limit.outputs.reason || steps.agy.outputs.reason || 'failed' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Run Antigravity steward
+      id: agy
+      continue-on-error: ${{ inputs.allow_fallback == 'true' }}
+      shell: bash
+      env:
+        MODEL: ${{ inputs.model }}
+      run: |
+        set -euo pipefail
+        export PATH="$HOME/.local/bin:$PATH"
+        file="$RUNNER_TEMP/agy-steward-output.json"
+        err="$RUNNER_TEMP/agy-steward-stderr.txt"
+        gate="$RUNNER_TEMP/agy-steward-gate.py"
+        if ! command -v agy >/dev/null 2>&1; then
+          echo "reason=not installed" >> "$GITHUB_OUTPUT"
+          jq -n '{status: "ERROR", error: "agy is not installed on this runner"}' > "$file"
+          exit 1
+        fi
+        rm -rf .agents .agent _agents _agent
+        cp "$GITHUB_ACTION_PATH/../../modules/review/agy_gate.py" "$gate"
+        chmod +x "$gate"
+        mkdir -p .agents
+        jq -n --arg cmd "python3 \"$gate\"" \
+          '{"steward-readonly":{"PreToolUse":[{"matcher":"*","hooks":[{"type":"command","command":$cmd,"timeout":5}]}]}}' \
+          > .agents/hooks.json
+        cp .git/config "$RUNNER_TEMP/git-config.bak"
+
+        prompt="This is the weekly architecture steward run for $GITHUB_REPOSITORY.
+
+        Your instructions are in .steward-context/config/.gaffer/prompt.md.
+        Read that file first and follow it exactly. Return your result in the
+        structured output; do not post anything to GitHub or Linear yourself."
+
+        settings='{
+          "toolPermission": "proceed-in-sandbox",
+          "useG1Credits": true,
+          "permissions": {
+            "deny": ["write_file", "edit_file", "read_url", "execute_url", "download_url"]
+          }
+        }'
+        set +e
+        agy -p "$prompt" \
+          --model "$MODEL" \
+          --output-format json \
+          --json-schema .steward-context/config/.gaffer/schema.json \
+          --print-timeout 40m \
+          --disable-slash-commands \
+          --sandbox \
+          --settings "$settings" \
+          > "$file" 2> "$err"
+        code=$?
+        set -e
+
+        cp "$RUNNER_TEMP/git-config.bak" .git/config
+        rm -rf .agents .agent _agents _agent "$gate" "$RUNNER_TEMP/git-config.bak" .git/hooks/*
+        git checkout -q -- . && git clean -fdq -e .steward-context
+
+        if [ -s "$err" ]; then
+          cat "$err" >&2
+        fi
+        if [ "$code" -ne 0 ] || [ "$(jq -r '.status // empty' "$file" 2>/dev/null)" != "SUCCESS" ] || \
+           ! jq -e '(.structured_output.summary | type) == "string" and
+                    (.structured_output.report | type) == "string" and
+                    (.structured_output.debt | type) == "array"' "$file" >/dev/null 2>&1; then
+          exit 1
+        fi
+        eof="EOF_$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+        {
+          echo "reason=ok"
+          echo "structured_output<<$eof"
+          jq -c '.structured_output' "$file"
+          echo "$eof"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Note a usage limit
+      id: limit
+      if: ${{ !cancelled() && steps.agy.outcome == 'failure' }}
+      shell: bash
+      run: |
+        file="$RUNNER_TEMP/agy-steward-output.json"
+        err="$RUNNER_TEMP/agy-steward-stderr.txt"
+        [ -f "$file" ] || exit 0
+        short_error=""
+        if [ -f "$err" ]; then
+          short_error=$(sed -n 's/^AGY_ERROR: //p' "$err" | jq -Rrs '[split("\n")[] | fromjson? | .short_error | strings | select(length > 0)] | last // ""' 2>/dev/null || true)
+        fi
+        message=$(jq -r --arg s "$short_error" '($s | select(length > 0)), (.error // empty)' "$file" 2>/dev/null || true)
+        if grep -qiE 'credits balance is too low|RESOURCE_EXHAUSTED|exhausted your capacity|quota|\b429\b|rate.?limit|hit your .*limit' <<< "$message"; then
+          until=$(python3 "$GITHUB_ACTION_PATH/../../modules/providers/limit.py" <<< "$message")
+          mkdir -p .usage-limit && printf '%s\n' "$message" > .usage-limit/message.txt
+          echo "until=$until" >> "$GITHUB_OUTPUT"
+          echo "reason=quota limit" >> "$GITHUB_OUTPUT"
+        elif grep -qiE 'not installed' <<< "$message"; then
+          echo "reason=not installed" >> "$GITHUB_OUTPUT"
+        else
+          echo "reason=failed" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Record usage
+      id: usage
+      if: ${{ !cancelled() && steps.agy.outputs.structured_output != '' }}
+      shell: bash
+      run: |
+        file="$RUNNER_TEMP/agy-steward-output.json"
+        line=$(jq -r '
+          (((.usage.input_tokens // 0) + (.usage.output_tokens // 0)) / 1000 | floor) as $uncached |
+          "\(.num_turns // "?") turns · \($uncached)k uncached · \((.duration_seconds // 0) | floor)s"
+        ' "$file" 2>/dev/null || echo "usage unavailable")
+        echo "line=$line" >> "$GITHUB_OUTPUT"
+        echo "Usage: $line" >> "$GITHUB_STEP_SUMMARY"

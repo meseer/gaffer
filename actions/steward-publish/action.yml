@@ -1,0 +1,34 @@
+name: Gaffer Steward Publish
+description: Validate and publish the weekly steward report and debt issues to GitHub Issues or Linear.
+
+inputs:
+  result:
+    required: true
+  context_dir:
+    required: false
+    default: .steward-context
+  usage:
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Publish steward report and debt issues
+      shell: bash
+      env:
+        GH_REPO: ${{ github.repository }}
+        RESULT: ${{ inputs.result }}
+        CONTEXT_DIR: ${{ inputs.context_dir }}
+        USAGE: ${{ inputs.usage }}
+      run: |
+        set -euo pipefail
+        if [ -z "$RESULT" ] || ! jq -e . >/dev/null 2>&1 <<< "$RESULT"; then
+          echo "::error::The steward returned no valid JSON result; nothing was published."
+          exit 1
+        fi
+        printf '%s' "$RESULT" > result.json
+        python3 "$GITHUB_ACTION_PATH/../../modules/steward/publish.py" \
+          result.json "$CONTEXT_DIR" \
+          --config "$CONTEXT_DIR/config/.gaffer/steward-config.json" \
+          --usage "$USAGE"
