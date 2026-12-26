@@ -235,3 +235,47 @@ func (c Client) SetSecret(ctx context.Context, repo, name, value string) error {
 		Stdout: io.Discard,
 	}, "gh", "secret", "set", name, "--repo", repo)
 }
+
+func (c Client) DependabotSecretNames(ctx context.Context, repo string) (map[string]bool, error) {
+	if _, _, err := ValidateRepo(repo); err != nil {
+		return nil, err
+	}
+	out, err := c.Exec.Output(ctx, "gh", "secret", "list", "--app", "dependabot", "--repo", repo, "--json", "name")
+	if err != nil {
+		return nil, err
+	}
+	var rows []struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(out), &rows); err != nil {
+		return nil, err
+	}
+	res := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		res[r.Name] = true
+	}
+	return res, nil
+}
+
+func (c Client) SetDependabotSecret(ctx context.Context, repo, name, value string) error {
+	if _, _, err := ValidateRepo(repo); err != nil {
+		return err
+	}
+	return c.Exec.Run(ctx, executil.RunOptions{
+		Stdin:  strings.NewReader(value),
+		Stdout: io.Discard,
+	}, "gh", "secret", "set", name, "--app", "dependabot", "--repo", repo)
+}
+
+// RepoHasFile reports whether path exists on the repository's default branch via GitHub API.
+func (c Client) RepoHasFile(ctx context.Context, repo, path string) bool {
+	if _, _, err := ValidateRepo(repo); err != nil {
+		return false
+	}
+	path = strings.TrimLeft(strings.TrimSpace(path), "/")
+	if path == "" {
+		return false
+	}
+	_, err := c.Exec.Output(ctx, "gh", "api", "repos/"+repo+"/contents/"+path, "--jq", ".type")
+	return err == nil
+}

@@ -190,10 +190,35 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		}
 
 		if secrets, err := client.SecretNames(ctx, repo); err == nil {
-			if secrets["CLAUDE_CODE_OAUTH_TOKEN"] {
-				check("CLAUDE_CODE_OAUTH_TOKEN", nil, "configured")
+			hasDependabot := repoHasDependabot(ctx, client, *dir, repo)
+			depSecrets, depErr := client.DependabotSecretNames(ctx, repo)
+			if secrets[claudeOAuthSecretName] {
+				check(claudeOAuthSecretName, nil, "configured")
+				if hasDependabot && depErr == nil {
+					if depSecrets[claudeOAuthSecretName] {
+						check("  + dependabot secret", nil, "mirrored")
+					} else {
+						warn("  + dependabot secret", "not set (Dependabot PRs won't get Claude Actions reviews; run `gaffer auth claude --dependabot "+repo+"`)")
+					}
+				}
 			} else {
-				warn("CLAUDE_CODE_OAUTH_TOKEN", "not set (uses local runner 'claude' login if present, or run `gaffer auth claude "+repo+"`)")
+				warn(claudeOAuthSecretName, "not set (uses local runner 'claude' login if present, or run `gaffer auth claude "+repo+"`)")
+			}
+
+			hasDepMerge := secrets[dependabotMergeSecretName] || (depErr == nil && depSecrets[dependabotMergeSecretName])
+			if !hasDepMerge {
+				if localRepo, rErr := client.DetectRepoFromGit(ctx, *dir); rErr == nil && strings.EqualFold(localRepo, repo) {
+					if _, sErr := os.Stat(filepath.Join(*dir, ".github", "workflows", "dependabot-merge.yml")); sErr == nil {
+						hasDepMerge = true
+					}
+				}
+			}
+			if hasDepMerge && depErr == nil {
+				if secrets[dependabotMergeSecretName] && depSecrets[dependabotMergeSecretName] {
+					check(dependabotMergeSecretName, nil, "configured (Actions + Dependabot)")
+				} else {
+					warn(dependabotMergeSecretName, "missing in Actions or Dependabot secrets (run `gaffer auth dependabot "+repo+"`)")
+				}
 			}
 		}
 	}

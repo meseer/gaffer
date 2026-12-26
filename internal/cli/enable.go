@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/templates"
 	"github.com/meseer/gaffer/internal/term"
 )
@@ -24,7 +25,7 @@ type EnableOptions struct {
 	DryRun       bool
 }
 
-func (a *App) runEnable(_ context.Context, args []string) error {
+func (a *App) runEnable(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("enable", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Target repository directory")
@@ -54,7 +55,7 @@ func (a *App) runEnable(_ context.Context, args []string) error {
 			}
 		}
 	}
-	return a.Enable(EnableOptions{
+	if err := a.Enable(EnableOptions{
 		Dir:          *dir,
 		Ref:          *ref,
 		Modules:      modules,
@@ -63,7 +64,53 @@ func (a *App) runEnable(_ context.Context, args []string) error {
 		WithAgentsMD: *withAgents,
 		Force:        *force,
 		DryRun:       *dryRun,
-	})
+	}); err != nil {
+		return err
+	}
+	if !*dryRun {
+		for _, m := range modules {
+			if m == "dependabot" {
+				a.checkDependabotSecretsAfterEnable(ctx, *dir)
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// checkDependabotSecretsAfterEnable runs best-effort checks after `gaffer enable dependabot`
+// to remind the user about DEPENDABOT_MERGE_TOKEN and CLAUDE_CODE_OAUTH_TOKEN Dependabot parity.
+func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir string) {
+	st := term.ForWriter(a.Out)
+	hasLocalCfg := false
+	for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
+		if _, err := os.Stat(filepath.Join(dir, ".github", name)); err == nil {
+			hasLocalCfg = true
+			break
+		}
+	}
+	if !hasLocalCfg {
+		fmt.Fprintf(a.Out, "%s No .github/dependabot.yml found yet; add one so Dependabot opens grouped PRs (see docs/dependabot.md).\n", st.Yellow("!"))
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	repo, err := client.DetectRepoFromGit(ctx, dir)
+	if err != nil || repo == "" {
+		return
+	}
+	actionsSecrets, errA := client.SecretNames(ctx, repo)
+	depSecrets, errD := client.DependabotSecretNames(ctx, repo)
+	if errA != nil || errD != nil {
+		return
+	}
+	if !actionsSecrets[dependabotMergeSecretName] || !depSecrets[dependabotMergeSecretName] {
+		fmt.Fprintf(a.Out, "%s %s must be set in both Actions and Dependabot secrets — run: gaffer auth dependabot %s\n",
+			st.Yellow("!"), dependabotMergeSecretName, repo)
+	}
+	if actionsSecrets[claudeOAuthSecretName] && !depSecrets[claudeOAuthSecretName] {
+		fmt.Fprintf(a.Out, "%s %s is set for Actions only; mirror it so Dependabot PRs get Claude reviews: gaffer auth claude --dependabot %s\n",
+			st.Yellow("!"), claudeOAuthSecretName, repo)
+	}
 }
 
 func (a *App) Enable(opts EnableOptions) error {

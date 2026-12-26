@@ -25,7 +25,7 @@ Every open Dependabot PR is re-evaluated from scratch on each run (`modules/depe
 
 `GITHUB_TOKEN` cannot merge PRs that modify `.github/workflows/*` (every GitHub Actions bump) and merges made with `GITHUB_TOKEN` do not trigger `push` workflows on `main`. Configure **either**:
 
-- **`DEPENDABOT_MERGE_TOKEN` (recommended)** — a fine-grained PAT scoped to **this single repository** with **Contents**, **Pull requests**, and **Workflows** set to Read and write. Store it in both **Actions** secrets and **Dependabot** secrets. Keeping one token per repository limits blast radius if a secret is ever exposed.
+- **`DEPENDABOT_MERGE_TOKEN` (recommended)** — a fine-grained PAT scoped to **this single repository** with **Contents**, **Pull requests**, and **Workflows** set to Read and write. Store it in both **Actions** secrets and **Dependabot** secrets with `gaffer auth dependabot <owner/repo>`. Keeping one token per repository limits blast radius if a secret is ever exposed.
 - **`DEPENDABOT_APP_ID` + `DEPENDABOT_APP_PRIVATE_KEY` (optional)** — a **dedicated** merge-only GitHub App with **Contents**, **Pull requests**, and **Workflows** write permissions. Do **not** grant `Contents: write` or `Workflows: write` to the shared `gaffer[bot]` review App (`GAFFER_APP_*`), whose private key is distributed across every reviewed repository.
 
 ## Extra bot-branch rules (optional)

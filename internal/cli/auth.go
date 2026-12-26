@@ -7,6 +7,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
@@ -16,7 +19,10 @@ import (
 	"github.com/meseer/gaffer/internal/term"
 )
 
-const claudeOAuthSecretName = "CLAUDE_CODE_OAUTH_TOKEN"
+const (
+	claudeOAuthSecretName     = "CLAUDE_CODE_OAUTH_TOKEN"
+	dependabotMergeSecretName = "DEPENDABOT_MERGE_TOKEN"
+)
 
 // minClaudeOAuthTokenLen guards against storing a truncated token (real Anthropic
 // `sk-ant-oat01-...` tokens are ~108 characters; anything shorter than 80 chars was cut off).
@@ -37,12 +43,14 @@ func (a *App) runAuth(ctx context.Context, args []string) error {
 	switch args[0] {
 	case "claude":
 		return a.runAuthClaude(ctx, args[1:])
+	case "dependabot":
+		return a.runAuthDependabot(ctx, args[1:])
 	case "help", "--help", "-h":
 		a.printAuthUsage()
 		return nil
 	default:
 		a.printAuthUsage()
-		return fmt.Errorf("unknown auth provider %q (available: claude)", args[0])
+		return fmt.Errorf("unknown auth provider %q (available: claude, dependabot)", args[0])
 	}
 }
 
@@ -50,8 +58,27 @@ func (a *App) printAuthUsage() {
 	fmt.Fprint(a.Out, `Configure provider credentials for GitHub-hosted gaffer workflows.
 
 Usage:
-  gaffer auth claude [flags] [owner/repo]   Run 'claude setup-token' and store CLAUDE_CODE_OAUTH_TOKEN
+  gaffer auth claude [flags] [owner/repo]       Run 'claude setup-token' and store CLAUDE_CODE_OAUTH_TOKEN
+                                                (auto-mirrors to Dependabot secrets when dependabot.yml exists)
+  gaffer auth dependabot [flags] [owner/repo]   Store DEPENDABOT_MERGE_TOKEN in both Actions and Dependabot secrets
 `)
+}
+
+// repoHasDependabot checks whether .github/dependabot.yml (or .yaml) exists in the
+// repository, checking local dir first when its git origin matches repo, else GitHub API.
+func repoHasDependabot(ctx context.Context, client gh.Client, dir, repo string) bool {
+	if dir != "" {
+		if localRepo, err := client.DetectRepoFromGit(ctx, dir); err == nil && strings.EqualFold(localRepo, repo) {
+			for _, name := range []string{"dependabot.yml", "dependabot.yaml"} {
+				if _, err := os.Stat(filepath.Join(dir, ".github", name)); err == nil {
+					return true
+				}
+			}
+			// Also check remote default branch in case local checkout is on an older branch.
+		}
+	}
+	return client.RepoHasFile(ctx, repo, ".github/dependabot.yml") ||
+		client.RepoHasFile(ctx, repo, ".github/dependabot.yaml")
 }
 
 func (a *App) runAuthClaude(ctx context.Context, args []string) error {
@@ -59,13 +86,24 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Repository directory used to detect owner/repo")
 	fromStdin := fs.Bool("stdin", false, "Read CLAUDE_CODE_OAUTH_TOKEN directly from stdin without launching a browser")
+	forceDependabot := fs.Bool("dependabot", false, "Also mirror token to Dependabot secrets (auto-enabled when .github/dependabot.yml exists)")
+	noDependabot := fs.Bool("no-dependabot", false, "Do not mirror token to Dependabot secrets (Actions secrets only)")
 	dryRun := fs.Bool("dry-run", false, "Show planned actions without running claude or setting secrets")
 	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
 	}
+	if *forceDependabot && *noDependabot {
+		return fmt.Errorf("cannot pass both --dependabot and --no-dependabot")
+	}
 	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if err != nil {
 		return err
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	mirrorDependabot := *forceDependabot
+	if !*forceDependabot && !*noDependabot {
+		mirrorDependabot = repoHasDependabot(ctx, client, *dir, repo)
 	}
 
 	st := term.ForWriter(a.Out)
@@ -75,6 +113,9 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.Out, "%s Would read %s from stdin and run: gh secret set %s --repo %s\n", tag, claudeOAuthSecretName, claudeOAuthSecretName, repo)
 		} else {
 			fmt.Fprintf(a.Out, "%s Would launch 'claude setup-token' (opens browser approval) and pipe the token to: gh secret set %s --repo %s\n", tag, claudeOAuthSecretName, repo)
+		}
+		if mirrorDependabot {
+			fmt.Fprintf(a.Out, "%s Would also mirror to Dependabot secrets: gh secret set %s --app dependabot --repo %s\n", tag, claudeOAuthSecretName, repo)
 		}
 		return nil
 	}
@@ -123,21 +164,102 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 		if token == "" {
 			fmt.Fprintf(a.Out, "\n%s Could not detect the token automatically from claude setup-token output.\n", st.Yellow("!"))
 			fmt.Fprintf(a.Out, "Paste the sk-ant-oat01-... token (or press Enter to cancel): ")
-			line, _ := bufio.NewReader(a.In).ReadString('\n')
-			token = extractClaudeOAuthToken(line)
+			token = extractClaudeOAuthToken(readSecretLine(a.In, a.Out))
 			if token == "" {
 				return fmt.Errorf("cancelled: no valid Claude OAuth token (sk-ant-oat01-...) provided")
 			}
 		}
 	}
 
-	client := gh.Client{Exec: a.Exec}
 	fmt.Fprintf(a.Out, "\n%s Storing %s on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
 	if err := client.SetSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
 		return fmt.Errorf("set %s on %s: %w", claudeOAuthSecretName, repo, err)
 	}
+	if mirrorDependabot {
+		fmt.Fprintf(a.Out, "%s Mirroring %s to Dependabot secrets on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
+		if err := client.SetDependabotSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
+			return fmt.Errorf("stored %s in Actions secrets, but mirroring to Dependabot secrets failed (pass --no-dependabot to skip): %w", claudeOAuthSecretName, err)
+		}
+		fmt.Fprintf(a.Out, "%s Configured %s on %s (Actions + Dependabot)\n", st.Green("✓"), claudeOAuthSecretName, repo)
+		return nil
+	}
 	fmt.Fprintf(a.Out, "%s Configured %s on %s\n", st.Green("✓"), claudeOAuthSecretName, repo)
 	return nil
+}
+
+func (a *App) runAuthDependabot(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("auth dependabot", flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	dir := fs.String("dir", ".", "Repository directory used to detect owner/repo")
+	fromStdin := fs.Bool("stdin", false, "Read DEPENDABOT_MERGE_TOKEN directly from stdin")
+	dryRun := fs.Bool("dry-run", false, "Show planned actions without setting secrets")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
+	}
+	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
+	if err != nil {
+		return err
+	}
+
+	st := term.ForWriter(a.Out)
+	if *dryRun {
+		tag := st.Dim("[dry-run]")
+		fmt.Fprintf(a.Out, "%s Would store %s in both Actions and Dependabot secrets on %s:\n", tag, dependabotMergeSecretName, repo)
+		fmt.Fprintf(a.Out, "  gh secret set %s --repo %s\n", dependabotMergeSecretName, repo)
+		fmt.Fprintf(a.Out, "  gh secret set %s --app dependabot --repo %s\n", dependabotMergeSecretName, repo)
+		return nil
+	}
+
+	var token string
+	if *fromStdin {
+		raw, err := io.ReadAll(a.In)
+		if err != nil {
+			return fmt.Errorf("read token from stdin: %w", err)
+		}
+		token = strings.TrimSpace(string(raw))
+	} else {
+		fmt.Fprintf(a.Out, "%s Create a fine-grained PAT scoped ONLY to %s:\n", st.Cyan("->"), st.Bold(repo))
+		fmt.Fprintf(a.Out, "   https://github.com/settings/personal-access-tokens/new\n")
+		fmt.Fprintf(a.Out, "   %s\n", st.Dim("Repository permissions: Contents (Read & write), Pull requests (Read & write), Workflows (Read & write)"))
+		fmt.Fprintf(a.Out, "\nPaste the PAT (or press Enter to cancel): ")
+		token = readSecretLine(a.In, a.Out)
+	}
+	if len(token) < 20 || strings.ContainsAny(token, " \t\r\n") {
+		return fmt.Errorf("invalid or empty token for %s (expected a single-line GitHub fine-grained PAT)", dependabotMergeSecretName)
+	}
+
+	client := gh.Client{Exec: a.Exec}
+	fmt.Fprintf(a.Out, "%s Storing %s in Actions secrets on %s...\n", st.Cyan("->"), dependabotMergeSecretName, repo)
+	if err := client.SetSecret(ctx, repo, dependabotMergeSecretName, token); err != nil {
+		return fmt.Errorf("set %s (Actions) on %s: %w", dependabotMergeSecretName, repo, err)
+	}
+	fmt.Fprintf(a.Out, "%s Storing %s in Dependabot secrets on %s...\n", st.Cyan("->"), dependabotMergeSecretName, repo)
+	if err := client.SetDependabotSecret(ctx, repo, dependabotMergeSecretName, token); err != nil {
+		return fmt.Errorf("stored %s in Actions secrets, but Dependabot secret failed: %w", dependabotMergeSecretName, err)
+	}
+	fmt.Fprintf(a.Out, "%s Configured %s on %s (Actions + Dependabot)\n", st.Green("✓"), dependabotMergeSecretName, repo)
+	return nil
+}
+
+func readSecretLine(in io.Reader, out io.Writer) string {
+	if f, ok := in.(*os.File); ok {
+		if info, err := f.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
+			cmd := exec.Command("stty", "-echo")
+			cmd.Stdin = f
+			if cmd.Run() == nil {
+				defer func() {
+					restore := exec.Command("stty", "echo")
+					restore.Stdin = f
+					_ = restore.Run()
+					if out != nil {
+						fmt.Fprintln(out)
+					}
+				}()
+			}
+		}
+	}
+	line, _ := bufio.NewReader(in).ReadString('\n')
+	return strings.TrimSpace(line)
 }
 
 // minPTYWrapWidth is the minimum visible width of a line containing a Claude OAuth token
