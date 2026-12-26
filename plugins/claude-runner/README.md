@@ -4,7 +4,7 @@ Zero-token `AbovePrompt` status band for Claude Code showing live health of all 
 
 ## Install & migrating from `pitchside`'s band
 
-1. Install the `gaffer` CLI on `PATH` (`brew install meseer/tap/gaffer`, or `go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer`).
+1. Install the `gaffer` CLI on `PATH` (`go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer`, or download a release tarball once tagged).
 2. **If you still have a non-gaffer runner (such as `pitchside`'s `ci-runner`), register it in `~/.config/gaffer/runners.json` first** so it stays visible once you add `gaffer` runners for other repos:
 
    ```json
