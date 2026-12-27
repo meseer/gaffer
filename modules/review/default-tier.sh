@@ -29,10 +29,11 @@ matches_extra() {
 
 # Unambiguous security stems match anywhere (case-insensitive), covering camelCase
 # and longer forms like authService.ts, authentication.ts, tokenStore.ts, encryption.ts, backups.ts.
-HIGH_STEM_RE='(auth|crypt|cipher|token|session|secret|security|permission|policy|policies|invite|backup)'
-# Short stems (`key(s)`, `lock(s)`, `rls`) use word boundaries after splitting camelCase
-# so `keyStore.kt` matches while `urls.ts`, `clock.ts`, `blocks/`, and `keyboard.ts` stay normal.
-HIGH_WORD_RE='(^|[/._-])(keys?|locks?|rls)([/._-]|$)'
+HIGH_STEM_RE='(auth|crypt|cipher|token|session|secret|security|permission|policy|policies|invite|backup|passkey|credential)'
+# Short stems (`key(s)`, `lock(s)`, `rls`, `sign_in`, `log_in`, `jwt`, `csrf`, `cors`, `csp`, `sso`) use word boundaries
+# after splitting camelCase so `keyStore.kt` and `SignIn.tsx` match while `urls.ts`, `clock.ts`, `blocks/`, `keyboard.ts`,
+# `logging.ts`, and `lesson.ts` stay normal.
+HIGH_WORD_RE='(^|[/._-])(keys?|locks?|rls|sign[_-]?in|log[_-]?in|jwt|csrf|cors|csp|sso)([/._-]|$)'
 ISOLATION_RE='(^|[/._-])isolation([/._-]|$)'
 
 while IFS= read -r path; do
@@ -78,10 +79,11 @@ while IFS= read -r path; do
       continue ;;
   esac
 
-  # High: contracts, infra/deploy config, app manifests, and security/access-control modules.
+  # High: contracts, infra/deploy config, security headers, app manifests, and security/access-control modules.
   case "$path" in
     *openapi*.yaml | *openapi*.yml | *openapi*.json | *.tsp | contract/* | \
     *wrangler*.json | *wrangler*.jsonc | *wrangler*.toml | \
+    _headers | */_headers | \
     Dockerfile* | docker-compose* | terraform/* | *.tf | \
     scripts/deploy* | scripts/admin* | scripts/release* | admin/* | \
     *AndroidManifest.xml | *Info.plist | *.entitlements)

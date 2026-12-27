@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -422,4 +423,163 @@ func TestOnboardInstallsAgyHooksWhenOnlyCustomStatusLineExists(t *testing.T) {
 	if !strings.Contains(string(raw), "~/my-status.sh") {
 		t.Fatalf("F5: onboard overwrote custom statusLine:\n%s", string(raw))
 	}
+}
+
+func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) {
+	makeRepo := func(t *testing.T) string {
+		t.Helper()
+		tmp := t.TempDir()
+		bare := filepath.Join(tmp, "remote.git")
+		work := filepath.Join(tmp, "work")
+		runGit := func(dir string, args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		if err := os.MkdirAll(bare, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGit(bare, "init", "--bare", "-b", "main")
+		if err := os.MkdirAll(work, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runGit(work, "init", "-b", "main")
+		runGit(work, "config", "user.email", "test@example.com")
+		runGit(work, "config", "user.name", "Test User")
+		if err := os.WriteFile(filepath.Join(work, "README.md"), []byte("# demo\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit(work, "add", "README.md")
+		runGit(work, "commit", "-m", "initial")
+		runGit(work, "remote", "add", "origin", bare)
+		runGit(work, "push", "-u", "origin", "main")
+		return work
+	}
+
+	// 1. Private repo: saved review App secrets must be applied BEFORE `gh pr create`.
+	t.Run("private_repo_sets_app_before_pr", func(t *testing.T) {
+		work := makeRepo(t)
+		home := t.TempDir()
+		store := ghapp.FileStore{HomeDir: home}
+		if err := store.Save(context.Background(), "meseer", ghapp.AppCredentials{
+			ID:       101,
+			ClientID: "Iv23liREVIEW",
+			Slug:     "meseer-gaffer",
+			PEM:      "-----BEGIN RSA PRIVATE KEY-----\nKEY\n-----END RSA PRIVATE KEY-----\n",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		hx := &hybridGitExec{
+			ghOut: map[string]string{
+				"auth status":                  "Logged in",
+				"api repos/meseer/demo/labels": "dependencies\n",
+				"api repos/meseer/demo/actions/runners": `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
+				"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+				"variable list":                `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\"]"}]`,
+				"secret list":                  `[]`,
+				"pr create":                    "https://github.com/meseer/demo/pull/1\n",
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{
+			Version:          "test",
+			HomeDir:          home,
+			LaunchDaemonsDir: t.TempDir(),
+			Exec:             hx,
+			Out:              &out,
+			Err:              &errBuf,
+		}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes"}); err != nil {
+			t.Fatalf("private onboard failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+		}
+		secretIdx, prIdx := -1, -1
+		for i, call := range hx.ghCalls {
+			if strings.HasPrefix(call, "secret set GAFFER_APP_ID") && secretIdx < 0 {
+				secretIdx = i
+			}
+			if strings.HasPrefix(call, "pr create") && prIdx < 0 {
+				prIdx = i
+			}
+		}
+		if secretIdx < 0 || prIdx < 0 || secretIdx > prIdx {
+			t.Fatalf("expected GAFFER_APP_ID secret set before pr create (secretIdx=%d, prIdx=%d); calls=%v", secretIdx, prIdx, hx.ghCalls)
+		}
+	})
+
+	// 2. Public repo: REVIEW_BACKEND and REVIEW_RETRY_RUNNER must be set BEFORE `gh pr create`
+	// and never mutated under --dry-run or overwritten when already set.
+	t.Run("public_repo_sets_vars_before_pr", func(t *testing.T) {
+		work := makeRepo(t)
+		hx := &hybridGitExec{
+			ghOut: map[string]string{
+				"auth status":                  "Logged in",
+				"api repos/meseer/demo/labels": "",
+				"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+				"variable list":                `[]`,
+				"secret list":                  `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+				"pr create":                    "https://github.com/meseer/demo/pull/2\n",
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{
+			Version:          "test",
+			HomeDir:          t.TempDir(),
+			LaunchDaemonsDir: t.TempDir(),
+			Exec:             hx,
+			Out:              &out,
+			Err:              &errBuf,
+		}
+		// Dry-run must preview without calling gh variable set or gh pr create.
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes", "--dry-run"}); err != nil {
+			t.Fatalf("public dry-run onboard failed: %v\nOut:\n%s", err, out.String())
+		}
+		for _, call := range hx.ghCalls {
+			if strings.HasPrefix(call, "variable set") || strings.HasPrefix(call, "pr create") {
+				t.Fatalf("dry-run must not mutate variables or open PR; call=%q", call)
+			}
+		}
+		if !strings.Contains(out.String(), "Would set REVIEW_BACKEND=claude") ||
+			!strings.Contains(out.String(), `Would set REVIEW_RETRY_RUNNER="ubuntu-latest"`) {
+			t.Errorf("expected public repo variable dry-run preview:\n%s", out.String())
+		}
+
+		// Real run sets both variables strictly before gh pr create.
+		out.Reset()
+		hx.ghCalls = nil
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes"}); err != nil {
+			t.Fatalf("public onboard failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+		}
+		backendIdx, retryIdx, prIdx := -1, -1, -1
+		for i, call := range hx.ghCalls {
+			if strings.HasPrefix(call, "variable set REVIEW_BACKEND") && backendIdx < 0 {
+				backendIdx = i
+			}
+			if strings.HasPrefix(call, "variable set REVIEW_RETRY_RUNNER") && retryIdx < 0 {
+				retryIdx = i
+			}
+			if strings.HasPrefix(call, "pr create") && prIdx < 0 {
+				prIdx = i
+			}
+		}
+		if backendIdx < 0 || retryIdx < 0 || prIdx < 0 || backendIdx > prIdx || retryIdx > prIdx {
+			t.Fatalf("expected REVIEW_BACKEND & REVIEW_RETRY_RUNNER set before pr create (backend=%d, retry=%d, pr=%d); calls=%v",
+				backendIdx, retryIdx, prIdx, hx.ghCalls)
+		}
+
+		// Existing values must not be overwritten.
+		out.Reset()
+		hx.ghCalls = nil
+		hx.ghOut["variable list"] = `[{"name":"REVIEW_BACKEND","value":"claude"},{"name":"REVIEW_RETRY_RUNNER","value":"\"ubuntu-latest\""}]`
+		hx.ghOut["pr list"] = "https://github.com/meseer/demo/pull/2\n"
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes"}); err != nil {
+			t.Fatalf("second public onboard failed: %v\nOut:\n%s", err, out.String())
+		}
+		for _, call := range hx.ghCalls {
+			if strings.HasPrefix(call, "variable set ") {
+				t.Fatalf("must not overwrite already-set variables; call=%q", call)
+			}
+		}
+	})
 }
