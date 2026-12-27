@@ -64,13 +64,13 @@ func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t 
 
 	var mergeAppCreated bool
 	var out, errBuf bytes.Buffer
-	// Interactive answers: review=Y, steward=Y, dependabot=Y, apply review App=Y, create merge App=Y, claude token=n
+	// Interactive answers: ONLY 1 prompt needed — create merge App=Y (modules, plugins, saved review App all run with 0 prompts; claude token=n).
 	app := &App{
 		Version:          "test",
 		HomeDir:          home,
 		LaunchDaemonsDir: t.TempDir(),
 		Exec:             fx,
-		In:               strings.NewReader("y\ny\ny\ny\ny\nn\n"),
+		In:               strings.NewReader("y\nn\n"),
 		Out:              &out,
 		Err:              &errBuf,
 		CreateAppFunc: func(_ context.Context, spec ghapp.ManifestSpec, opts ghapp.CreateOptions) (ghapp.AppCredentials, error) {
@@ -258,11 +258,17 @@ func onboardDemo(t *testing.T, fx *authStubExec, private bool, stdin string, ext
 	}
 	fx.errs["gh api repos/meseer/demo/contents/.github/dependabot.yml --jq .type"] = noFile
 	fx.errs["gh api repos/meseer/demo/contents/.github/dependabot.yaml --jq .type"] = noFile
+	runnersJSON := `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`
+	varsJSON := demoVars
+	if !private {
+		runnersJSON = `{"runners":[]}`
+		varsJSON = `[{"name":"REVIEW_BACKEND","value":"claude"}]`
+	}
 	fx.outputs = map[string]string{
 		"gh api repos/meseer/demo":                              fmt.Sprintf(`{"id":1,"full_name":"meseer/demo","private":%v,"default_branch":"main","owner":{"id":2,"type":"User"}}`, private),
-		"gh api repos/meseer/demo/actions/runners":              `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
+		"gh api repos/meseer/demo/actions/runners":              runnersJSON,
 		"gh secret list --repo meseer/demo --json name":         `[]`,
-		"gh variable list --repo meseer/demo --json name,value": demoVars,
+		"gh variable list --repo meseer/demo --json name,value": varsJSON,
 	}
 	fx.runOut = map[string]string{
 		"script -q /dev/null claude setup-token":    testClaudeToken + "\n", // macOS
@@ -321,8 +327,15 @@ func TestOnboardSetsUpRunnerLoginsOnPrivateRepo(t *testing.T) {
 	// A failed login warns and onboarding still finishes.
 	fx = missing("claude")
 	fx.lookups = map[string]error{"claude": os.ErrNotExist}
-	if out = onboardDemo(t, fx, true, "\n"); !strings.Contains(out, "Re-run later: gaffer auth claude") || !strings.Contains(out, "Running doctor check") {
+	if out = onboardDemo(t, fx, true, "\n"); !strings.Contains(out, "Re-run later: gaffer auth claude") || !strings.Contains(out, "Doctor check") {
 		t.Errorf("expected warning and doctor run:\n%s", out)
+	}
+
+	// Opt-in Codex must NOT prompt during onboard (prints a dim tip instead).
+	fx = missing("codex")
+	out = onboardDemo(t, fx, true, "")
+	if strings.Contains(out, "Log ci in to Codex") || !strings.Contains(out, "gaffer auth codex") {
+		t.Errorf("expected opt-in codex tip without prompt:\n%s", out)
 	}
 }
 
@@ -355,7 +368,7 @@ func TestClaudeCredentialFollowsWhereClaudeRuns(t *testing.T) {
 		demoVars = vars
 		fx := &authStubExec{}
 		out := onboardDemo(t, fx, true, "\n")
-		if fx.capturedIn[setSecret] != testClaudeToken || strings.Contains(out, "Claude login found") {
+		if fx.capturedIn[setSecret] != testClaudeToken || strings.Contains(out, "Claude login ready") {
 			t.Errorf("%s: expected the repository secret, captured=%v\n%s", vars, fx.capturedIn, out)
 		}
 		if !strings.Contains(out, "Claude reviews on GitHub-hosted runners cannot sign in") {
@@ -431,6 +444,13 @@ func TestOnboardInstallsAgyHooksWhenOnlyCustomStatusLineExists(t *testing.T) {
 type onboardHybridExec struct {
 	hybridGitExec
 	ghErr map[string]error
+}
+
+func (o *onboardHybridExec) LookPath(file string) (string, error) {
+	if file == "claude" || file == "agy" {
+		return "", os.ErrNotExist
+	}
+	return o.hybridGitExec.LookPath(file)
 }
 
 func (o *onboardHybridExec) Output(ctx context.Context, name string, args ...string) (string, error) {
@@ -717,6 +737,197 @@ func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) 
 			if !strings.Contains(got, want) {
 				t.Errorf("F1: expected warning with %q on variable set failure:\n%s", want, got)
 			}
+		}
+	})
+}
+
+func TestOnboardAdoptsExistingGafferWorkflowsWithoutOpeningPR(t *testing.T) {
+	tmp := t.TempDir()
+	bare := filepath.Join(tmp, "remote.git")
+	work := filepath.Join(tmp, "work")
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	for _, d := range []string{bare, filepath.Join(work, ".github", "workflows")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(bare, "init", "--bare", "-b", "main")
+	runGit(work, "init", "-b", "main")
+	runGit(work, "config", "user.email", "test@example.com")
+	runGit(work, "config", "user.name", "Test User")
+
+	seed := map[string]string{
+		".github/workflows/self-review.yml":           "jobs:\n  r:\n    uses: meseer/gaffer/.github/workflows/review.yml@v0\n",
+		".github/workflows/self-review-retry.yml":     "jobs:\n  rr:\n    uses: meseer/gaffer/.github/workflows/review-retry.yml@v0\n",
+		".github/workflows/self-steward.yml":          "jobs:\n  s:\n    uses: meseer/gaffer/.github/workflows/steward.yml@v0\n",
+		".github/workflows/self-dependabot-merge.yml": "jobs:\n  d:\n    uses: meseer/gaffer/.github/workflows/dependabot-merge.yml@v0\n",
+		".github/dependabot.yml":                      "version: 2\nupdates: []\n",
+		"AGENTS.md":                                   "# Agents\n",
+		"CLAUDE.md":                                   "@AGENTS.md\n",
+	}
+	for rel, body := range seed {
+		if err := os.WriteFile(filepath.Join(work, rel), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(work, "add", ".")
+	runGit(work, "commit", "-m", "initial")
+	runGit(work, "remote", "add", "origin", bare)
+	runGit(work, "push", "-u", "origin", "main")
+
+	hx := &onboardHybridExec{
+		hybridGitExec: hybridGitExec{
+			ghOut: map[string]string{
+				"auth status":                  "Logged in",
+				"api repos/meseer/demo/labels": "",
+				"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+				"api repos/meseer/demo/actions/runners": `{"runners":[]}`,
+				"variable list": `[{"name":"REVIEW_BACKEND","value":"claude"},{"name":"REVIEW_RETRY_RUNNER","value":"\"ubuntu-latest\""},{"name":"STEWARD_BACKEND","value":"claude"}]`,
+				"secret list":   `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"},{"name":"DEPENDABOT_APP_ID"},{"name":"DEPENDABOT_APP_PRIVATE_KEY"}]`,
+			},
+		},
+	}
+	var out, errBuf bytes.Buffer
+	app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, Out: &out, Err: &errBuf}
+	if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--no-plugins", "--yes"}); err != nil {
+		t.Fatalf("onboard adopt failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+	}
+	for _, call := range hx.ghCalls {
+		if strings.HasPrefix(call, "pr create") {
+			t.Fatalf("must not open PR when all gaffer workflows are already adopted; calls=%v", hx.ghCalls)
+		}
+	}
+	if !strings.Contains(out.String(), "Adopted existing gaffer review workflow (.github/workflows/self-review.yml)") ||
+		!strings.Contains(out.String(), "no PR needed") {
+		t.Errorf("expected adoption + no PR needed:\n%s", out.String())
+	}
+}
+
+func TestOnboardCustomDependabotWorkflowDiffReplaceAndKeep(t *testing.T) {
+	makeRepo := func(t *testing.T) (string, string) {
+		t.Helper()
+		tmp := t.TempDir()
+		bare := filepath.Join(tmp, "remote.git")
+		work := filepath.Join(tmp, "work")
+		runGit := func(dir string, args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		for _, d := range []string{bare, filepath.Join(work, ".github", "workflows")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(bare, "init", "--bare", "-b", "main")
+		runGit(work, "init", "-b", "main")
+		runGit(work, "config", "user.email", "test@example.com")
+		runGit(work, "config", "user.name", "Test User")
+		files := map[string]string{
+			".github/workflows/ci.yml":                    "name: CI\non:\n  pull_request:\n",
+			".github/workflows/dependabot-auto-merge.yml": sampleMonarchDependabotWF,
+			".github/dependabot.yml":                      "version: 2\nupdates: []\n",
+			"AGENTS.md":                                   "# Agents\n",
+			"CLAUDE.md":                                   "@AGENTS.md\n",
+		}
+		for rel, body := range files {
+			if err := os.WriteFile(filepath.Join(work, rel), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(work, "add", ".")
+		runGit(work, "commit", "-m", "initial")
+		runGit(work, "remote", "add", "origin", bare)
+		runGit(work, "push", "-u", "origin", "main")
+		return bare, work
+	}
+
+	// 1. Interactive: press 'd' (compare) then 'r' (replace) -> replaces old workflow via git rm + writes dependabot-merge.yml.
+	t.Run("diff_then_replace", func(t *testing.T) {
+		bare, work := makeRepo(t)
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                           "Logged in",
+					"api repos/meseer/demo/labels":          "",
+					"api repos/meseer/demo":                 `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"api repos/meseer/demo/actions/runners": `{"runners":[]}`,
+					"variable list":                         `[{"name":"REVIEW_BACKEND","value":"claude"}]`,
+					"secret list":                           `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"},{"name":"DEPENDABOT_APP_ID"},{"name":"DEPENDABOT_APP_PRIVATE_KEY"}]`,
+					"pr create":                             "https://github.com/meseer/demo/pull/9\n",
+				},
+			},
+		}
+		var out, errBuf bytes.Buffer
+		// Answers: d (compare), r (replace).
+		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, In: strings.NewReader("d\nr\n"), Out: &out, Err: &errBuf}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--no-plugins"}); err != nil {
+			t.Fatalf("diff+replace failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+		}
+		treeOut, err := exec.Command("git", "-C", bare, "ls-tree", "-r", "--name-only", "refs/heads/gaffer/enable-review-steward-dependabot").CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected pushed branch: %v\n%s", err, string(treeOut))
+		}
+		if strings.Contains(string(treeOut), "dependabot-auto-merge.yml") {
+			t.Errorf("replaced workflow should have been removed from PR branch:\n%s", string(treeOut))
+		}
+		if !strings.Contains(string(treeOut), ".github/workflows/dependabot-merge.yml") {
+			t.Errorf("expected dependabot-merge.yml in PR branch:\n%s", string(treeOut))
+		}
+		depContent, err := exec.Command("git", "-C", bare, "show", "refs/heads/gaffer/enable-review-steward-dependabot:.github/workflows/dependabot-merge.yml").CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(depContent), "Dependabot Auto-Merge") || !strings.Contains(string(depContent), "[Review, CI]") {
+			t.Errorf("dependabot-merge.yml should watch [Review, CI] only:\n%s", string(depContent))
+		}
+	})
+
+	// 2. Interactive: press 'k' (keep) -> keeps existing workflow, skips dependabot-merge.yml and merge App prompt.
+	t.Run("keep_existing", func(t *testing.T) {
+		bare, work := makeRepo(t)
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                           "Logged in",
+					"api repos/meseer/demo/labels":          "",
+					"api repos/meseer/demo":                 `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"api repos/meseer/demo/actions/runners": `{"runners":[]}`,
+					"variable list":                         `[{"name":"REVIEW_BACKEND","value":"claude"}]`,
+					"secret list":                           `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+					"pr create":                             "https://github.com/meseer/demo/pull/10\n",
+				},
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{
+			Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx,
+			In: strings.NewReader("k\n"), Out: &out, Err: &errBuf,
+			CreateAppFunc: func(_ context.Context, _ ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+				t.Fatalf("keeping existing Dependabot workflow must NOT launch Dependabot merge App creation")
+				return ghapp.AppCredentials{}, nil
+			},
+		}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--no-plugins"}); err != nil {
+			t.Fatalf("keep existing failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+		}
+		treeOut, err := exec.Command("git", "-C", bare, "ls-tree", "-r", "--name-only", "refs/heads/gaffer/enable-review-steward").CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected pushed branch gaffer/enable-review-steward: %v\n%s", err, string(treeOut))
+		}
+		if !strings.Contains(string(treeOut), "dependabot-auto-merge.yml") || strings.Contains(string(treeOut), "dependabot-merge.yml") {
+			t.Errorf("expected existing dependabot-auto-merge.yml kept and no dependabot-merge.yml:\n%s", string(treeOut))
+		}
+		if !strings.Contains(out.String(), "required checks") {
+			t.Errorf("expected branch-protection tip when keeping --auto workflow:\n%s", out.String())
 		}
 	})
 }

@@ -27,6 +27,8 @@ class GafferYmlConfig(unittest.TestCase):
             steward:
               areas:
                 - auth
+            dependabot:
+              zero_minor_auto_merge: false
         """)
         parsed = config.parse_gaffer_yml(raw)
         self.assertEqual(parsed["review"]["backends"], ["antigravity", "claude", "codex"])
@@ -34,6 +36,7 @@ class GafferYmlConfig(unittest.TestCase):
         self.assertEqual(parsed["review"]["high_risk"], ["src/queries.ts", "src/people.ts"])
         self.assertEqual(parsed["review"]["light"], ["generated/*"])
         self.assertEqual(parsed["steward"]["areas"], ["auth"])
+        self.assertEqual(parsed["dependabot"]["zero_minor_auto_merge"], "false")
 
     def test_rejects_mistakes_with_line_numbers(self):
         cases = (
@@ -46,6 +49,10 @@ class GafferYmlConfig(unittest.TestCase):
             ("list avatar", "review:\n  avatar: [film-owl]\n", "line 2"),
             ("block list avatar", "review:\n  avatar:\n    - film-owl\n", "line 2"),
             ("unknown section", "unknown:\n  foo: bar\n", "line 1"),
+            ("unknown dependabot key", "dependabot:\n  foo: true\n", "line 2"),
+            ("invalid dependabot bool", "dependabot:\n  zero_minor_auto_merge: maybe\n", "line 2"),
+            ("list dependabot bool", "dependabot:\n  zero_minor_auto_merge: [true]\n", "line 2"),
+            ("block list dependabot bool", "dependabot:\n  zero_minor_auto_merge:\n    - true\n", "line 2"),
         )
         for label, raw, expected_line in cases:
             with self.assertRaises(ValueError, msg=label) as ctx:

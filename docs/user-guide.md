@@ -72,6 +72,11 @@ review:
   light:
     - generated/*
 
+dependabot:
+  # Auto-merge 0.x minor bumps (e.g. 0.84.0 -> 0.85.0) once review and all checks pass.
+  # Set to false to hold 0.x minor bumps for a human.
+  zero_minor_auto_merge: true
+
 steward:
   tracker: auto              # auto (GitHub Issues default; Linear if secrets set) | github | linear
   backend: auto              # auto | antigravity | claude
@@ -149,10 +154,10 @@ gaffer enable --local dependabot        # Writes files into working tree without
 ## 5. Dependabot auto-merge & weekly steward
 
 - **Dependabot auto-merge ([`docs/dependabot.md`](dependabot.md)):** Automatically
-  squash-merges grouped minor/patch Dependabot PRs once `review` and all CI checks pass.
-  Intentionally **holds** major bumps, `0.x → 0.y` minor bumps, raw commit-SHA bumps,
-  fork PRs, and PRs with human commits. Generated `.github/dependabot.yml` automatically
-  excludes `0.x` npm packages from `groups.npm` so they never poison weekly minor PRs.
+  squash-merges grouped minor/patch Dependabot PRs (including `0.x` minor bumps by
+  default; opt out via `dependabot.zero_minor_auto_merge: false` in `.github/gaffer.yml`)
+  once `review` and all CI checks pass. Intentionally **holds** major bumps (`1.x → 2.0`,
+  `0.x → 1.0`), raw commit-SHA bumps, fork PRs, and PRs with human commits.
 - **Weekly architecture steward ([`docs/steward.md`](steward.md)):** Runs once a week
   (Monday 15:00 UTC onward), reads merged PRs + their review findings, deep-reads one
   rotating codebase area, and posts a health report + up to 5 tracked `Debt` issues on
@@ -184,4 +189,4 @@ gaffer enable --local dependabot        # Writes files into working tree without
 | Replying to an inline review comment didn't re-run review | Post one top-level PR comment summarizing your replies (`F1`, `F2`, …) from the **repository owner's** account (inline replies don't trigger `issue_comment`, and comments from non-owners require a push to start a new round). |
 | Claude Code doesn't show the gaffer runner bar | Run `gaffer plugins status`; if legacy pitchside plugin is kept, run `gaffer plugins install --claude --replace-legacy` and restart Claude Code. |
 | Antigravity CLI doesn't show the runner bar | Run `gaffer plugins status`; if `CLI statusLine not enabled`, run `gaffer plugins install --agy` and restart `agy` (or check `/statusline` in `agy`). |
-| Dependabot PR passed all checks but didn't auto-merge | Check if it's a major bump, `0.x` minor bump, raw SHA bump, has a human commit, or lacks `DEPENDABOT_APP_*` (`gaffer auth dependabot`). |
+| Dependabot PR passed all checks but didn't auto-merge | Check if it's a major bump (or `0.x` minor bump with `dependabot.zero_minor_auto_merge: false`), raw SHA bump, has a human commit, or lacks `DEPENDABOT_APP_*` (`gaffer auth dependabot`). |

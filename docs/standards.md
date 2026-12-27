@@ -76,7 +76,8 @@ Standards apply to new and modified code. Leave touched code better than you fou
   etc.). *Seen here:* #9 S1–S3, #10, #16.
 - **SEC-6 Fail-closed merge automation.** `modules/dependabot/merge.py` must reject fork
   PRs (`isCrossRepository`), human commits, raw commit-SHA bumps, range prefixes,
-  non-semver versions, and `0.x -> 0.y` minor bumps, and always merge with
+  non-semver versions, and major bumps (plus `0.x -> 0.y` minor bumps when
+  `dependabot.zero_minor_auto_merge: false` is configured), and always merge with
   `--match-head-commit`. *Seen here:* #12 F2–F3.
 
 ---
@@ -171,11 +172,11 @@ orchestration principles.
   `metadata.user_markdown` with `systemMessage: ""` on Antigravity; `AbovePrompt` band on
   Claude Code) and must share `gaffer runner status`'s 25s cache so multiple open terminals
   never spam GitHub. *Seen here:* #3, #11.
-- **MOD-4 Safe YAML generation & scanning.** Generated `.github/dependabot.yml` excludes
-  `0.x` npm dependencies from minor/patch auto-merge groups, scopes `groups.actions` to
-  `[minor, patch]`, skips non-PR workflows (`workflow_dispatch`-only, `schedule`-only),
-  handles quoted `"on":`/`'on':` keys and same-indent YAML lists, and auto-creates missing
-  GitHub labels. *Seen here:* #18 F3, #19.
+- **MOD-4 Safe YAML generation & scanning.** Generated `.github/dependabot.yml` scopes
+  `groups.actions` to `[minor, patch]`, skips non-PR workflows (`workflow_dispatch`-only,
+  `schedule`-only) and custom Dependabot auto-merge workflows, handles quoted
+  `"on":`/`'on':` keys and same-indent YAML lists, adopts existing `meseer/gaffer`
+  workflows under any filename, and auto-creates missing GitHub labels. *Seen here:* #18 F3, #19.
 - **MOD-5 Codex strict JSON Schema compatibility.** OpenAI's strict JSON Schema validator
   requires every declared property to appear in `required`. When adding optional fields to
   `modules/review/schema.json`, keep `actions/review-codex/action.yml`'s dynamic

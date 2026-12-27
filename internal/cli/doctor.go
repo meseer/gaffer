@@ -163,6 +163,16 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		var repoRunners []gh.RunnerInfo
 		if runners, err := client.Runners(ctx, repo); err != nil {
 			check("repo runners", err, "")
+		} else if !isPrivate {
+			if len(runners) > 0 {
+				var names []string
+				for _, r := range runners {
+					names = append(names, r.Name)
+				}
+				check("repo runners", fmt.Errorf("self-hosted runners must not be attached to a public repository (%s)", strings.Join(names, ", ")), "")
+			} else {
+				check("runner mode", nil, "GitHub-hosted (public repo)")
+			}
 		} else if len(runners) == 0 {
 			warn("repo runners", "none registered (run `gaffer runner add "+repo+"`)")
 		} else {
@@ -184,7 +194,16 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		claudeOnMac := false
 		if vars, err := client.Variables(ctx, repo); err == nil {
 			claudeOnMac = isPrivate && claudeRunsSelfHosted(vars)
-			if v, exists := vars["REVIEW_RUNNER"]; exists {
+			if !isPrivate {
+				if backend := strings.TrimSpace(vars["REVIEW_BACKEND"]); backend != "" {
+					check("REVIEW_BACKEND var", nil, backend)
+				} else {
+					warn("REVIEW_BACKEND var", "unset (set REVIEW_BACKEND=claude or .github/gaffer.yml backends: [claude])")
+				}
+				if v, exists := vars["REVIEW_RUNNER"]; exists && claudeRunsSelfHosted(map[string]string{"REVIEW_RUNNER": v}) {
+					warn("REVIEW_RUNNER var", "points to self-hosted on a public repo; remove it to use ubuntu-latest")
+				}
+			} else if v, exists := vars["REVIEW_RUNNER"]; exists {
 				if err := checkReviewRunnerMatch("REVIEW_RUNNER", v, repoRunners); err != nil {
 					check("REVIEW_RUNNER var", err, "")
 				} else {
@@ -362,12 +381,14 @@ func checkReviewRunnerMatch(varName, raw string, runners []gh.RunnerInfo) error 
 }
 
 var (
-	validSections        = map[string]bool{"review": true, "steward": true, "linear": true}
+	validSections        = map[string]bool{"review": true, "steward": true, "linear": true, "dependabot": true}
 	validReviewKeys      = map[string]bool{"backends": true, "high_risk": true, "light": true, "avatar": true}
 	validReviewAvatars   = map[string]bool{"off": true, "by-model": true, "random": true, "film-owl": true, "film-bot": true, "film-cat": true, "film-lantern": true, "soccer-bulldog": true, "soccer-owl": true, "soccer-bot": true, "soccer-fox": true}
 	validStewardKeys     = map[string]bool{"tracker": true, "backend": true, "linear_team": true, "linear_project": true, "review_marker": true, "cloudflare_account": true, "cloudflare_api_script": true, "areas": true}
 	validStewardTrackers = map[string]bool{"auto": true, "github": true, "linear": true}
 	validStewardBackends = map[string]bool{"auto": true, "antigravity": true, "claude": true}
+	validDependabotKeys  = map[string]bool{"zero_minor_auto_merge": true}
+	validBooleans        = map[string]bool{"true": true, "false": true}
 	validBackends        = map[string]bool{"antigravity": true, "claude": true, "codex": true}
 	yamlKeyRe            = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:\s*(.*)$`)
 )
@@ -423,12 +444,18 @@ func ValidateGafferYML(text string) error {
 		if section == "steward" && !validStewardKeys[key] {
 			return fmt.Errorf("line %d: unknown key %q under steward", lineNo, key)
 		}
+		if section == "dependabot" && !validDependabotKeys[key] {
+			return fmt.Errorf("line %d: unknown key %q under dependabot", lineNo, key)
+		}
 		if strings.HasPrefix(val, "[") && !strings.HasSuffix(val, "]") {
 			return fmt.Errorf("line %d: multiline inline lists are not supported; use block list syntax", lineNo)
 		}
 		if val == "" {
 			if section == "review" && key == "avatar" {
 				return fmt.Errorf("line %d: review.avatar must be a scalar string, not a list", lineNo)
+			}
+			if section == "dependabot" && key == "zero_minor_auto_merge" {
+				return fmt.Errorf("line %d: dependabot.zero_minor_auto_merge must be a boolean (true or false), not a list", lineNo)
 			}
 			currentListKey = key
 			continue
@@ -440,6 +467,9 @@ func ValidateGafferYML(text string) error {
 			}
 			if section == "steward" && key != "areas" {
 				return fmt.Errorf("line %d: steward.%s must be a scalar string, not a list", lineNo, key)
+			}
+			if section == "dependabot" && key == "zero_minor_auto_merge" {
+				return fmt.Errorf("line %d: dependabot.zero_minor_auto_merge must be a boolean (true or false), not a list", lineNo)
 			}
 			inner := strings.TrimSpace(val[1 : len(val)-1])
 			if inner != "" {
@@ -472,6 +502,12 @@ func ValidateGafferYML(text string) error {
 			}
 			if key == "backend" && !validStewardBackends[scalar] {
 				return fmt.Errorf("line %d: invalid steward.backend %q", lineNo, scalar)
+			}
+		}
+		if section == "dependabot" {
+			scalar := strings.ToLower(unquoteYAML(val))
+			if key == "zero_minor_auto_merge" && !validBooleans[scalar] {
+				return fmt.Errorf("line %d: invalid dependabot.zero_minor_auto_merge %q (valid: true, false)", lineNo, scalar)
 			}
 		}
 	}
