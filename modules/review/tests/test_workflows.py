@@ -122,6 +122,57 @@ class ClaudeExecutionMode(unittest.TestCase):
                     self.assertIn("::add-mask::file", proc.stdout)
 
 
+class ReleaseNotesStartTag(unittest.TestCase):
+    """Runs the real publish script with a fake `gh` against a temporary origin."""
+
+    def start_tag(self, tag: str, tags: list[str]) -> str | None:
+        """Return the `--notes-start-tag` that releasing `tag` passes to `gh release create`."""
+        with tempfile.TemporaryDirectory() as tmp:
+            origin, bin_dir = os.path.join(tmp, "origin"), os.path.join(tmp, "bin")
+            os.makedirs(bin_dir)
+            env = {"HOME": tmp, "PATH": f"{bin_dir}:/usr/bin:/bin", "TAG": tag,
+                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
+                   "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                   "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=tmp, env=env, check=True, capture_output=True)
+
+            git("init", "-q", origin)
+            git("-C", origin, "commit", "-q", "--allow-empty", "-m", "c")
+            for name in tags:
+                git("-C", origin, "tag", name)
+            git("clone", "-q", "--no-tags", origin, "work")
+            fake = os.path.join(bin_dir, "gh")
+            with open(fake, "w") as f:
+                f.write('#!/bin/bash\n[ "$2" = view ] && exit 1\nprintf "%s\\n" "$@" > "$HOME/args"\n')
+            os.chmod(fake, 0o755)
+            (script,) = run_blocks(".github/workflows/release-cli.yml", "Publish GitHub Release")
+            proc = subprocess.run(["bash", "-c", script], cwd=os.path.join(tmp, "work"), env=env,
+                                  capture_output=True, text=True, timeout=30)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            with open(os.path.join(tmp, "args")) as f:
+                args = f.read().splitlines()
+        self.assertEqual(args[:3], ["release", "create", tag])
+        self.assertEqual("--prerelease" in args, "-" in tag)
+        flag = "--notes-start-tag"
+        return args[args.index(flag) + 1] if flag in args else None
+
+    def test_each_release_is_compared_with_the_one_before_it(self):
+        # `v0` is the moving major tag, which is never a release.
+        tags = ["v0", "v0.6.0", "v0.7.0-rc1", "v0.7.0-rc2", "v0.7.0", "v0.8.0-rc1", "v0.9.0", "v0.10.0"]
+        for tag, want in (
+            ("v0.6.0", None),             # the first release has nothing to compare with
+            ("v0.7.0-rc1", "v0.6.0"),
+            ("v0.7.0-rc2", "v0.7.0-rc1"),
+            ("v0.7.0", "v0.6.0"),         # a stable release skips its candidates
+            ("v0.8.0-rc1", "v0.7.0"),     # and sorts after them
+            ("v0.10.0", "v0.9.0"),        # by version, not by spelling
+        ):
+            with self.subTest(tag=tag):
+                self.assertEqual(self.start_tag(tag, tags), want)
+
+
 class WorkflowContracts(unittest.TestCase):
     def test_verdict_failure_step_runs_when_cooldown_recording_fails(self):
         """F2: Report review failure must include !cancelled() so a failed quota step does not skip it."""
