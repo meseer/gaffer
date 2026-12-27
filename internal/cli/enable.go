@@ -200,10 +200,12 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 	// shares a target filename (e.g. .github/workflows/dependabot-merge.yml) writes the
 	// gaffer template to the freed path instead of skipping and deleting it.
 	var preRemoved []string
+	removedNames := map[string]string{}
 	for _, rel := range opts.RemoveFiles {
 		cleanRel := filepath.ToSlash(filepath.Clean(rel))
 		full := filepath.Join(tmpWT, filepath.FromSlash(cleanRel))
 		if _, statErr := os.Stat(full); statErr == nil {
+			removedNames[cleanRel] = removedWorkflowName(tmpWT, cleanRel)
 			if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
 				"git", "-C", tmpWT, "rm", "-q", "--", cleanRel); err != nil {
 				return fmt.Errorf("remove %s: %w", cleanRel, err)
@@ -228,6 +230,10 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 			removed = append(removed, rel)
 			fmt.Fprintf(a.Out, "  %s %s\n", st.Yellow("remove"), rel)
 		}
+	}
+	refs, err := a.updateRefsToRemoved(ctx, tmpWT, repo, removed, removedNames, false)
+	if err != nil {
+		return err
 	}
 
 	if hasDependabot {
@@ -283,10 +289,22 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 			bodyLines = append(bodyLines, "- `"+rel+"`")
 		}
 	}
+	if len(refs.Updated) > 0 {
+		bodyLines = append(bodyLines, "", "### Updated references", "These named a replaced workflow and now name gaffer's:")
+		for _, rel := range refs.Updated {
+			bodyLines = append(bodyLines, "- `"+rel+"`")
+		}
+	}
+	if len(refs.Check) > 0 {
+		bodyLines = append(bodyLines, "", "### Check by hand", "These may still mean a replaced workflow. They were not changed:")
+		for _, line := range refs.Check {
+			bodyLines = append(bodyLines, "- "+line)
+		}
+	}
 	body := strings.Join(bodyLines, "\n") + "\n"
 
-	if len(staged) > 0 {
-		addArgs := append([]string{"-C", tmpWT, "add", "--"}, staged...)
+	if toAdd := append(append([]string{}, staged...), refs.Updated...); len(toAdd) > 0 {
+		addArgs := append([]string{"-C", tmpWT, "add", "--"}, toAdd...)
 		if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
 			"git", addArgs...); err != nil {
 			return fmt.Errorf("stage generated files: %w", err)
@@ -465,6 +483,7 @@ func (a *App) Enable(opts EnableOptions) error {
 	// F1: remove replaced files BEFORE enableFiles so replacing a custom workflow at the
 	// same path (e.g. .github/workflows/dependabot-merge.yml) writes the template cleanly.
 	var preRemoved []string
+	removedNames := map[string]string{}
 	for _, rel := range opts.RemoveFiles {
 		cleanRel := filepath.ToSlash(filepath.Clean(rel))
 		full := filepath.Join(opts.Dir, filepath.FromSlash(cleanRel))
@@ -472,6 +491,7 @@ func (a *App) Enable(opts EnableOptions) error {
 			continue
 		}
 		preRemoved = append(preRemoved, cleanRel)
+		removedNames[cleanRel] = removedWorkflowName(opts.Dir, cleanRel)
 		if !opts.DryRun {
 			if err := os.Remove(full); err != nil {
 				return fmt.Errorf("remove %s: %w", cleanRel, err)
@@ -486,17 +506,21 @@ func (a *App) Enable(opts EnableOptions) error {
 	for _, rel := range written {
 		writtenSet[filepath.ToSlash(rel)] = true
 	}
+	var removed []string
 	for _, rel := range preRemoved {
 		if writtenSet[rel] {
 			continue
 		}
+		removed = append(removed, rel)
 		if opts.DryRun {
 			fmt.Fprintf(a.Out, "%s %s %s\n", st.Dim("[dry-run]"), st.Yellow("remove"), rel)
 		} else {
 			fmt.Fprintf(a.Out, "%s %s\n", st.Yellow("remove"), rel)
 		}
 	}
-	return nil
+	repo, _ := gh.Client{Exec: a.Exec}.DetectRepoFromGit(context.Background(), opts.Dir)
+	_, err = a.updateRefsToRemoved(context.Background(), opts.Dir, repo, removed, removedNames, opts.DryRun)
+	return err
 }
 
 func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
