@@ -179,7 +179,9 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 			}
 		}
 
+		claudeOnMac := false
 		if vars, err := client.Variables(ctx, repo); err == nil {
+			claudeOnMac = isPrivate && claudeRunsSelfHosted(vars)
 			if v, exists := vars["REVIEW_RUNNER"]; exists {
 				if err := checkReviewRunnerMatch("REVIEW_RUNNER", v, repoRunners); err != nil {
 					check("REVIEW_RUNNER var", err, "")
@@ -194,6 +196,9 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		if isPrivate && len(repoRunners) > 0 {
 			var found, missing, unknown []string
 			for _, l := range macos.ReviewerLogins {
+				if l.Name == "claude" && !claudeOnMac {
+					continue
+				}
 				present, known := mgr.LoginStatus(ctx, *ciUser, l)
 				switch {
 				case present:
@@ -238,8 +243,8 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 						warn("  + dependabot secret", "not set (Dependabot PRs won't get Claude Actions reviews; run `gaffer auth claude --dependabot "+repo+"`)")
 					}
 				}
-			} else if !isPrivate || len(repoRunners) == 0 {
-				warn(claudeOAuthSecretName, "not set; unattended Claude reviews cannot sign in (run `gaffer auth claude "+repo+"`)")
+			} else if !claudeOnMac {
+				warn(claudeOAuthSecretName, "not set; Claude reviews on GitHub-hosted runners cannot sign in (run `gaffer auth claude "+repo+"`)")
 			}
 
 			hasDepMerge := secrets[dependabotMergeSecretName] || (depErr == nil && depSecrets[dependabotMergeSecretName])
@@ -284,6 +289,27 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		return fmt.Errorf("doctor found one or more failing checks")
 	}
 	return nil
+}
+
+// claudeRunsSelfHosted mirrors the runs-on of the Claude jobs in review.yml for a private repo:
+// CLAUDE_RUNNER, then REVIEW_RUNNER, then "ubuntu-latest".
+func claudeRunsSelfHosted(vars map[string]string) bool {
+	raw := strings.TrimSpace(vars["CLAUDE_RUNNER"])
+	if raw == "" {
+		raw = strings.TrimSpace(vars["REVIEW_RUNNER"])
+	}
+	var labels []string
+	if json.Unmarshal([]byte(raw), &labels) != nil {
+		var single string
+		_ = json.Unmarshal([]byte(raw), &single)
+		labels = []string{single}
+	}
+	for _, l := range labels {
+		if strings.EqualFold(l, "self-hosted") {
+			return true
+		}
+	}
+	return false
 }
 
 func checkReviewRunnerMatch(varName, raw string, runners []gh.RunnerInfo) error {

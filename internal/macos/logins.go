@@ -106,6 +106,15 @@ func (m Manager) LoginStatus(ctx context.Context, ciUser string, l ReviewerLogin
 	return answer == "yes", answer == "yes" || answer == "no"
 }
 
+// checksum identifies a credential file's contents, or returns "" if it does not exist.
+func (m Manager) checksum(ctx context.Context, ciUser, file string) string {
+	var buf bytes.Buffer
+	if m.sudoRun(ctx, executil.RunOptions{Stdout: &buf, Stderr: io.Discard}, "-u", ciUser, "cksum", file) != nil {
+		return ""
+	}
+	return buf.String()
+}
+
 // SetupLogin logs the runner user in to one reviewer and checks that the credential file exists.
 func (m Manager) SetupLogin(ctx context.Context, l ReviewerLogin, opts LoginOptions) error {
 	out := opts.Out
@@ -148,9 +157,13 @@ func (m Manager) SetupLogin(ctx context.Context, l ReviewerLogin, opts LoginOpti
 
 	if l.Login != nil {
 		fmt.Fprintf(out, "%s Logging in to %s as user %q. %s\n", st.Cyan("->"), l.Label, ciUser, l.Prompt)
+		before := m.checksum(ctx, ciUser, file)
 		if err := m.sudoRun(ctx, executil.RunOptions{Stdin: opts.In, Stdout: out, Stderr: out},
 			asUser(ciUser, home, l.Login...)...); err != nil {
 			return fmt.Errorf("%s login failed: %w", l.Label, err)
+		}
+		if before != "" && m.checksum(ctx, ciUser, file) == before {
+			return fmt.Errorf("%s login finished but did not replace the existing login in %s", l.Label, file)
 		}
 	} else {
 		token, err := opts.Token()

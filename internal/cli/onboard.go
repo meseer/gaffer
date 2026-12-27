@@ -181,6 +181,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 
 	// Step 2: Self-hosted macOS LaunchDaemon runner (auto-skipped on public repos or if a review-compatible runner is already online).
 	runnerAvailable := false
+	runnerAdded := false // Add also points REVIEW_RUNNER at the new runner
 	if !*skipRunner {
 		if isPublic {
 			fmt.Fprintf(a.Out, "%s 2. Public repository: skipping self-hosted runner (use GitHub-hosted Claude Actions instead).\n\n", st.Yellow("!"))
@@ -221,6 +222,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 					return err
 				}
 				runnerAvailable = true
+				runnerAdded = true
 				fmt.Fprintln(a.Out)
 			}
 		}
@@ -328,12 +330,18 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			}
 		}
 
-		// 4c. Reviewer logins: files on the Mac for a self-hosted runner, else the
-		// CLAUDE_CODE_OAUTH_TOKEN secret, the only credential a GitHub-hosted runner can get.
+		// 4c. Reviewer logins: files on the Mac for reviewers that run there. Claude can also run
+		// on a GitHub-hosted runner, which can only sign in with CLAUDE_CODE_OAUTH_TOKEN.
+		claudeOnMac := false
 		if runnerAvailable && !isPublic {
-			if err := a.onboardRunnerLogins(ctx, *ciUser, *yes, *dryRun, confirm); err != nil {
+			vars, _ := client.Variables(ctx, repo)
+			claudeOnMac = claudeRunsSelfHosted(vars) || (runnerAdded && strings.TrimSpace(vars["CLAUDE_RUNNER"]) == "")
+			if err := a.onboardRunnerLogins(ctx, *ciUser, claudeOnMac, *yes, *dryRun, confirm); err != nil {
 				return err
 			}
+		}
+		if claudeOnMac {
+			// Signed in from the Mac; no repository secret needed.
 		} else if !secrets[claudeOAuthSecretName] {
 			tokenCmd := "gaffer auth claude " + repo
 			fmt.Fprintf(a.Out, "%s 4c. %s is not set on %s.\n", st.Yellow("!"), claudeOAuthSecretName, repo)
@@ -374,18 +382,22 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	return a.runDoctor(ctx, []string{"--dir", *dir, "--ci-user", *ciUser, repo})
 }
 
-// onboardRunnerLogins checks every reviewer login on this Mac and offers to set up missing ones.
+// onboardRunnerLogins checks the reviewer logins used on this Mac and offers to set up missing ones.
+// Antigravity and Codex always run on a self-hosted runner; Claude only if claudeOnMac.
 // Only context cancellation is returned as an error; a failed login never aborts onboarding.
-func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, yes, dryRun bool, confirm func(string, bool) bool) error {
+func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, claudeOnMac, yes, dryRun bool, confirm func(string, bool) bool) error {
 	st := term.ForWriter(a.Out)
 	fmt.Fprintf(a.Out, "%s\n", st.Bold("4c. Reviewer logins for "+ciUser+" (once per Mac, shared by all its runners)"))
 	defer fmt.Fprintln(a.Out)
 	if _, err := a.Exec.Output(ctx, "id", ciUser); err != nil {
-		fmt.Fprintf(a.Out, "%s User %q is not on this Mac. On the runner's Mac, run: gaffer auth agy, gaffer auth claude\n", st.Yellow("!"), ciUser)
+		fmt.Fprintf(a.Out, "%s User %q is not on this Mac. On the runner's Mac, run: gaffer auth agy (and gaffer auth claude, if Claude runs there)\n", st.Yellow("!"), ciUser)
 		return nil
 	}
 	mgr := a.newManager()
 	for _, l := range macos.ReviewerLogins {
+		if l.Name == "claude" && !claudeOnMac {
+			continue
+		}
 		present, known := mgr.LoginStatus(ctx, ciUser, l)
 		if present {
 			fmt.Fprintf(a.Out, "%s %s login found\n", st.Green("✓"), l.Label)

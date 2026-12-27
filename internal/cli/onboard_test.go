@@ -233,6 +233,11 @@ func TestOnboardYesSkipsBrowserAppLinuxRunnerNotSkippedAndWarnsUnmirroredClaude(
 	}
 }
 
+// demoVars is the repository's Actions variables; by default reviews run on the Mac.
+var demoVars = macVars
+
+const macVars = `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\"]"}]`
+
 func onboardDemo(t *testing.T, fx *authStubExec, private bool, stdin string, extra ...string) string {
 	t.Helper()
 	noFile := errors.New("HTTP 404")
@@ -245,7 +250,7 @@ func onboardDemo(t *testing.T, fx *authStubExec, private bool, stdin string, ext
 		"gh api repos/meseer/demo":                              fmt.Sprintf(`{"id":1,"full_name":"meseer/demo","private":%v,"default_branch":"main","owner":{"id":2,"type":"User"}}`, private),
 		"gh api repos/meseer/demo/actions/runners":              `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
 		"gh secret list --repo meseer/demo --json name":         `[]`,
-		"gh variable list --repo meseer/demo --json name,value": `[]`,
+		"gh variable list --repo meseer/demo --json name,value": demoVars,
 	}
 	fx.runOut = map[string]string{
 		"script -q /dev/null claude setup-token":    testClaudeToken + "\n", // macOS
@@ -319,6 +324,32 @@ func TestOnboardStoresRepoSecretForPublicRepo(t *testing.T) {
 		fx = &authStubExec{}
 		if out := onboardDemo(t, fx, false, tc.stdin, tc.extra...); fx.capturedIn[setSecret] != "" {
 			t.Errorf("%v: stored a secret unexpectedly:\n%s", tc.extra, out)
+		}
+	}
+}
+
+func TestClaudeCredentialFollowsWhereClaudeRuns(t *testing.T) {
+	const setSecret = "gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo meseer/demo"
+	defer func() { demoVars = macVars }()
+	// A private repo with a Mac runner still runs Claude on ubuntu-latest in all of these.
+	for _, vars := range []string{
+		`[]`,
+		`[{"name":"REVIEW_RUNNER","value":"\"ubuntu-latest\""}]`,
+		`[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\"]"},{"name":"CLAUDE_RUNNER","value":"\"ubuntu-latest\""}]`,
+	} {
+		demoVars = vars
+		fx := &authStubExec{}
+		out := onboardDemo(t, fx, true, "\n")
+		if fx.capturedIn[setSecret] != testClaudeToken || strings.Contains(out, "Claude login found") {
+			t.Errorf("%s: expected the repository secret, captured=%v\n%s", vars, fx.capturedIn, out)
+		}
+		if !strings.Contains(out, "Claude reviews on GitHub-hosted runners cannot sign in") {
+			t.Errorf("%s: expected doctor to warn about the missing secret:\n%s", vars, out)
+		}
+	}
+	for raw, want := range map[string]bool{`["self-hosted","x"]`: true, `"self-hosted"`: true, `"ubuntu-latest"`: false, ``: false, `bad`: false} {
+		if got := claudeRunsSelfHosted(map[string]string{"REVIEW_RUNNER": raw}); got != want {
+			t.Errorf("claudeRunsSelfHosted(%s) = %v, want %v", raw, got, want)
 		}
 	}
 }

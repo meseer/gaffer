@@ -58,6 +58,12 @@ func TestAuthRunnerLogins(t *testing.T) {
 		t.Errorf("expected missing-file error, got %v", err)
 	}
 
+	// A login that leaves an old file untouched must not be reported as ready.
+	fx = &authStubExec{runOut: map[string]string{"sudo -u ci cksum " + runnerLoginFile("agy"): "123 581 token\n"}}
+	if _, err := runAuth(fx, "", "agy"); err == nil || !strings.Contains(err.Error(), "did not replace") {
+		t.Errorf("expected stale-login error, got %v", err)
+	}
+
 	// Missing CLI stops before asking for a token.
 	fx = &authStubExec{errs: map[string]error{asCI + "sh -c command -v claude": errors.New("exit status 1")}}
 	if _, err := runAuth(fx, "", "claude"); err == nil || !strings.Contains(err.Error(), "not installed") {
