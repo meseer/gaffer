@@ -1,6 +1,6 @@
 # Design: gaffer review service
 
-**Status:** proposal, not approved. Nothing here is built.
+**Status:** proposal, parked. Nothing here is built, and there is no plan to build it now.
 
 ## Summary
 
@@ -166,9 +166,11 @@ Each step is useful alone and can be stopped there.
 
 To roll back, re-enable the review workflow. It stays in place, disabled, until step 5 is done, and signs in with the current App. On repos where `review` is pinned to the service's App, the pin has to be removed too.
 
-## Decisions needed
+## Open questions
+
+To settle if this is picked up again.
 
 1. **Is polling with up to a minute of delay acceptable?** Recommended: yes.
 2. **Should gaffer approve PRs, or only set the status?** Recommended: status only, with approvals opt-in after the test.
-3. **Is enforcement on private repos worth a paid GitHub plan?** Without it, `review` stays a convention there.
+3. **Is enforcement on private repos worth a paid GitHub plan?** Recommended: not for now. `review` stays a convention there.
 4. **Start with step 1 alone?** Recommended: yes. It gives the progress view early, and most of it is reused by the service.
