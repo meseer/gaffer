@@ -250,6 +250,22 @@ func TestAgyInstallEnablesDisabledStatusLinePreservesSettingsAndCustomCommands(t
 		t.Fatalf("expected AgyHookInstalled=true, AgyStatusLineActive=false, AgyInstalled=false when disabled; got %+v", repDisabled)
 	}
 
+	// F2: Automatic install must leave a deliberately disabled gaffer statusLine off.
+	var autoDisabledOut bytes.Buffer
+	if err := Install(Options{HomeDir: home, OnlyAgy: true, Automatic: true, Out: &autoDisabledOut}); err != nil {
+		t.Fatalf("Automatic re-install failed: %v", err)
+	}
+	if !strings.Contains(autoDisabledOut.String(), "Kept disabled Antigravity CLI statusLine") {
+		t.Errorf("expected kept-disabled notice on automatic install:\n%s", autoDisabledOut.String())
+	}
+	rawAfterAuto, _ := os.ReadFile(agySettings)
+	var afterAuto map[string]any
+	_ = json.Unmarshal(rawAfterAuto, &afterAuto)
+	if afterAuto["statusLine"].(map[string]any)["enabled"] != false {
+		t.Fatalf("F2: Automatic install turned deliberately disabled statusLine back on: %#v", afterAuto["statusLine"])
+	}
+
+	// Explicit install re-enables statusLine and preserves user padding=1.
 	if err := Install(Options{HomeDir: home, OnlyAgy: true, Out: &bytes.Buffer{}}); err != nil {
 		t.Fatalf("Re-install failed: %v", err)
 	}
@@ -259,6 +275,19 @@ func TestAgyInstallEnablesDisabledStatusLinePreservesSettingsAndCustomCommands(t
 	reSL := reGot["statusLine"].(map[string]any)
 	if reSL["enabled"] != true || reSL["padding"] != float64(1) || reSL["stack_with_default"] != true {
 		t.Fatalf("expected re-install to re-enable statusLine and keep padding=1, got %#v", reSL)
+	}
+
+	// F3: A disabled custom statusLine must not be reported as a healthy/active install.
+	disabledCustom := `{"colorScheme":"dark","statusLine":{"type":"command","command":"~/my-status.sh","enabled":false}}`
+	if err := os.WriteFile(agySettings, []byte(disabledCustom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repDisabledCustom, err := Status(Options{HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repDisabledCustom.AgyHookInstalled || !repDisabledCustom.AgyCustomStatusLine || repDisabledCustom.AgyCustomStatusLineEnabled || repDisabledCustom.AgyInstalled {
+		t.Fatalf("F3: expected disabled custom statusLine not to be marked installed; got %+v", repDisabledCustom)
 	}
 
 	// Custom non-gaffer statusLine must never be clobbered on Install or Uninstall.
@@ -278,8 +307,8 @@ func TestAgyInstallEnablesDisabledStatusLinePreservesSettingsAndCustomCommands(t
 		t.Fatalf("Install overwrote custom statusLine:\n%s", string(rawCustom))
 	}
 	repCustom, err := Status(Options{HomeDir: home})
-	if err != nil || !repCustom.AgyInstalled || !repCustom.AgyCustomStatusLine {
-		t.Fatalf("expected AgyInstalled=true, AgyCustomStatusLine=true; got %+v (err=%v)", repCustom, err)
+	if err != nil || !repCustom.AgyInstalled || !repCustom.AgyCustomStatusLine || !repCustom.AgyCustomStatusLineEnabled {
+		t.Fatalf("expected AgyInstalled=true, AgyCustomStatusLine=true, AgyCustomStatusLineEnabled=true; got %+v (err=%v)", repCustom, err)
 	}
 	if err := Uninstall(Options{HomeDir: home, Out: &bytes.Buffer{}}); err != nil {
 		t.Fatalf("Uninstall with custom statusLine failed: %v", err)
@@ -287,6 +316,66 @@ func TestAgyInstallEnablesDisabledStatusLinePreservesSettingsAndCustomCommands(t
 	rawAfterUninstall, _ := os.ReadFile(agySettings)
 	if !strings.Contains(string(rawAfterUninstall), "~/my-status.sh") {
 		t.Fatalf("Uninstall clobbered custom statusLine:\n%s", string(rawAfterUninstall))
+	}
+}
+
+func TestAgyInstallPreservesCompoundStatusLineCommandsContainingGaffer(t *testing.T) {
+	home := t.TempDir()
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyCLIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agySettings := filepath.Join(agyCLIDir, "settings.json")
+	canonicalScript := agyStatusLineScriptPath(filepath.Join(dataDirFor(home), AgyPluginDirName))
+
+	// F1: Any compound command combining a user script/pipe with gaffer must be treated as custom.
+	compoundCommands := []string{
+		"~/my-status.sh; gaffer runner status --short",
+		"~/my-status.sh && " + canonicalScript,
+		"gaffer runner status --short | sed 's/idle/ok/'",
+		"$(gaffer runner status --short)",
+	}
+	for _, cmd := range compoundCommands {
+		if isGafferAgyStatusLineCommand(cmd, canonicalScript) {
+			t.Fatalf("F1: compound command %q must not be classified as gaffer-owned", cmd)
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"statusLine": map[string]any{
+				"type":    "command",
+				"command": cmd,
+				"enabled": true,
+			},
+		})
+		if err := os.WriteFile(agySettings, payload, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := Install(Options{HomeDir: home, OnlyAgy: true, Out: &out}); err != nil {
+			t.Fatalf("Install failed for %q: %v", cmd, err)
+		}
+		if !strings.Contains(out.String(), "Kept existing custom statusLine") {
+			t.Errorf("F1: expected custom notice for %q:\n%s", cmd, out.String())
+		}
+		rawAfterInstall, _ := os.ReadFile(agySettings)
+		var gotInstall map[string]any
+		_ = json.Unmarshal(rawAfterInstall, &gotInstall)
+		if gotInstall["statusLine"].(map[string]any)["command"] != cmd {
+			t.Fatalf("F1: Install overwrote compound command %q -> %#v", cmd, gotInstall["statusLine"])
+		}
+		if err := Uninstall(Options{HomeDir: home, Out: &bytes.Buffer{}}); err != nil {
+			t.Fatalf("Uninstall failed for %q: %v", cmd, err)
+		}
+		rawAfterUninstall, _ := os.ReadFile(agySettings)
+		var gotUninstall map[string]any
+		_ = json.Unmarshal(rawAfterUninstall, &gotUninstall)
+		if gotUninstall["statusLine"] == nil || gotUninstall["statusLine"].(map[string]any)["command"] != cmd {
+			t.Fatalf("F1: Uninstall destroyed compound command %q -> %#v", cmd, gotUninstall["statusLine"])
+		}
+	}
+
+	// Plain `gaffer runner status --short` (no shell chaining) is still recognized as gaffer-owned.
+	if !isGafferAgyStatusLineCommand("gaffer runner status --short --cache-ttl 30s", canonicalScript) {
+		t.Fatalf("expected plain gaffer runner status invocation to be recognized as gaffer-owned")
 	}
 }
 

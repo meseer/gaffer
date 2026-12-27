@@ -232,7 +232,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	if !*noPlugins {
 		rep, repErr := plugins.Status(plugins.Options{HomeDir: a.HomeDir, Exec: a.Exec})
 		needsClaude := repErr != nil || (rep.ClaudeDetected && !rep.ClaudeInstalled)
-		needsAgy := repErr != nil || (rep.AgyDetected && !rep.AgyInstalled)
+		needsAgy := repErr != nil || (rep.AgyDetected && !rep.AgyInstalled && !rep.AgyCustomStatusLine)
 		if repErr == nil && !needsClaude && !needsAgy && (rep.ClaudeDetected || rep.AgyDetected) {
 			fmt.Fprintf(a.Out, "%s 3. TUI runner status plugins already installed\n\n", st.Green("✓"))
 		} else if confirm("3. Install zero-token runner status plugins (Claude Code / Antigravity)?", true) {

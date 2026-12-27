@@ -58,6 +58,8 @@ class AgyStatusLineTests(unittest.TestCase):
                 )
         self.assertEqual(out, "runner: fistful-api-ci idle · 0 queued · 35G free")
         called_cmd = run_mock.call_args[0][0]
+        self.assertEqual(run_mock.call_args[1]["timeout"], statusline.STATUS_TIMEOUT_SECS)
+        self.assertGreaterEqual(statusline.STATUS_TIMEOUT_SECS, 20.0)
         self.assertEqual(
             called_cmd,
             [

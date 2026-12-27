@@ -122,6 +122,8 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 		}
 		if rep.AgyInstalled {
 			installed = append(installed, "agy")
+		} else if rep.AgyHookInstalled && rep.AgyCustomStatusLine {
+			warn("Antigravity statusLine", "custom statusLine present but disabled in ~/.gemini/antigravity-cli/settings.json")
 		} else if rep.AgyDetected {
 			missing = append(missing, "agy")
 		}

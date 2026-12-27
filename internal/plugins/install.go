@@ -35,14 +35,15 @@ type Options struct {
 
 // StatusReport summarizes local TUI status plugin installation state.
 type StatusReport struct {
-	DataDir             string
-	ClaudeDetected      bool
-	ClaudeInstalled     bool
-	AgyDetected         bool
-	AgyInstalled        bool
-	AgyHookInstalled    bool
-	AgyStatusLineActive bool
-	AgyCustomStatusLine bool
+	DataDir                    string
+	ClaudeDetected             bool
+	ClaudeInstalled            bool
+	AgyDetected                bool
+	AgyInstalled               bool
+	AgyHookInstalled           bool
+	AgyStatusLineActive        bool
+	AgyCustomStatusLine        bool
+	AgyCustomStatusLineEnabled bool
 }
 
 func resolveHome(home string) (string, error) {
@@ -129,6 +130,28 @@ func findCustomAgyStatusLine(settingsPath, scriptPath string) string {
 	return cmd
 }
 
+func isDisabledGafferAgyStatusLine(settingsPath, scriptPath string) bool {
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		return false
+	}
+	var m map[string]any
+	if json.Unmarshal(raw, &m) != nil || m == nil {
+		return false
+	}
+	sl, _ := m["statusLine"].(map[string]any)
+	if sl == nil {
+		return false
+	}
+	cmd, _ := sl["command"].(string)
+	cmd = strings.TrimSpace(cmd)
+	if !isGafferAgyStatusLineCommand(cmd, scriptPath) {
+		return false
+	}
+	enabled, _ := sl["enabled"].(bool)
+	return !enabled
+}
+
 func hasClient(home, dirName, binName string, execRunner executil.Runner) bool {
 	if _, err := os.Stat(filepath.Join(home, dirName)); err == nil {
 		return true
@@ -200,6 +223,9 @@ func Install(opts Options) error {
 			if custom := findCustomAgyStatusLine(agySettings, agyScript); custom != "" {
 				fmt.Fprintf(out, "%s Would extract Antigravity status plugin to %s, link %s, and keep existing custom statusLine (%s) in %s\n",
 					st.Dim("[dry-run]"), agyDest, linkPath, custom, agySettings)
+			} else if opts.Automatic && isDisabledGafferAgyStatusLine(agySettings, agyScript) {
+				fmt.Fprintf(out, "%s Would extract Antigravity status plugin to %s, link %s, and keep disabled statusLine in %s\n",
+					st.Dim("[dry-run]"), agyDest, linkPath, agySettings)
 			} else {
 				fmt.Fprintf(out, "%s Would extract Antigravity status plugin to %s, link %s, and enable statusLine in %s\n",
 					st.Dim("[dry-run]"), agyDest, linkPath, agySettings)
@@ -222,7 +248,7 @@ func Install(opts Options) error {
 			if err := os.Symlink(agyDest, linkPath); err != nil {
 				return fmt.Errorf("symlink %s -> %s: %w", linkPath, agyDest, err)
 			}
-			res, err := updateAgySettings(agySettings, agyScript, false)
+			res, err := updateAgySettings(agySettings, agyScript, false, opts.Automatic)
 			if err != nil {
 				return fmt.Errorf("update %s: %w", agySettings, err)
 			}
@@ -230,6 +256,9 @@ func Install(opts Options) error {
 			if res.PreservedCustom != "" {
 				fmt.Fprintf(out, "  %s Kept existing custom statusLine (%s) in %s.\n", st.Yellow("!"), res.PreservedCustom, agySettings)
 				fmt.Fprintf(out, "  %s Include `gaffer runner status --short` in your statusLine script to show CI runners alongside it.\n", st.Dim("Tip:"))
+			} else if res.KeptDisabled {
+				fmt.Fprintf(out, "  %s Kept disabled Antigravity CLI statusLine in %s.\n", st.Yellow("!"), agySettings)
+				fmt.Fprintf(out, "  %s Run `gaffer plugins install --agy` to re-enable it.\n", st.Dim("Tip:"))
 			} else if res.Enabled {
 				fmt.Fprintf(out, "%s Antigravity CLI statusLine enabled in %s\n", st.Green("✓"), agySettings)
 				fmt.Fprintf(out, "  %s Restart interactive agy sessions to see the live runner bar.\n", st.Dim("Note:"))
@@ -273,7 +302,7 @@ func Uninstall(opts Options) error {
 		fmt.Fprintf(out, "%s Removed gaffer-runner from %s\n", st.Green("✓"), settingsPath)
 	}
 	if _, err := os.Stat(agySettings); err == nil {
-		res, err := updateAgySettings(agySettings, agyScript, true)
+		res, err := updateAgySettings(agySettings, agyScript, true, false)
 		if err != nil {
 			return fmt.Errorf("update %s: %w", agySettings, err)
 		}
@@ -345,12 +374,13 @@ func Status(opts Options) (StatusReport, error) {
 						}
 					} else {
 						rep.AgyCustomStatusLine = true
+						rep.AgyCustomStatusLineEnabled = enabled
 					}
 				}
 			}
 		}
 	}
-	rep.AgyInstalled = rep.AgyHookInstalled && (rep.AgyStatusLineActive || rep.AgyCustomStatusLine)
+	rep.AgyInstalled = rep.AgyHookInstalled && (rep.AgyStatusLineActive || rep.AgyCustomStatusLineEnabled)
 	return rep, nil
 }
 
@@ -457,40 +487,117 @@ func shellQuoteIfNeeded(p string) string {
 	return "'" + strings.ReplaceAll(p, "'", `'\''`) + "'"
 }
 
-func unquoteShellPath(cmd string) string {
-	s := strings.TrimSpace(cmd)
-	if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
-		return strings.ReplaceAll(s[1:len(s)-1], `'\''`, `'`)
+// splitShellTokens splits a simple shell command into argv tokens while respecting
+// single and double quotes. It returns ok=false if the command contains unclosed
+// quotes or any unquoted shell control/chaining/redirection/expansion metacharacters
+// (so compound commands like `~/my-status.sh; gaffer runner status --short` are
+// never misclassified as gaffer-owned).
+func splitShellTokens(cmd string) ([]string, bool) {
+	var tokens []string
+	var cur strings.Builder
+	inToken := false
+	inSingle := false
+	inDouble := false
+
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if inSingle {
+			if c == '\'' {
+				inSingle = false
+			} else {
+				cur.WriteByte(c)
+			}
+			continue
+		}
+		if inDouble {
+			switch c {
+			case '"':
+				inDouble = false
+			case '\\':
+				if i+1 >= len(cmd) {
+					return nil, false
+				}
+				i++
+				cur.WriteByte(cmd[i])
+			case '$', '`':
+				return nil, false
+			default:
+				cur.WriteByte(c)
+			}
+			continue
+		}
+
+		switch c {
+		case ' ', '\t':
+			if inToken {
+				tokens = append(tokens, cur.String())
+				cur.Reset()
+				inToken = false
+			}
+		case '\'':
+			inSingle = true
+			inToken = true
+		case '"':
+			inDouble = true
+			inToken = true
+		case '\\':
+			if i+1 >= len(cmd) {
+				return nil, false
+			}
+			i++
+			cur.WriteByte(cmd[i])
+			inToken = true
+		case ';', '&', '|', '>', '<', '`', '$', '(', ')', '\n', '\r':
+			return nil, false
+		default:
+			cur.WriteByte(c)
+			inToken = true
+		}
 	}
-	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
-		return s[1 : len(s)-1]
+	if inSingle || inDouble {
+		return nil, false
 	}
-	return s
+	if inToken {
+		tokens = append(tokens, cur.String())
+	}
+	return tokens, true
 }
 
 func isGafferAgyStatusLineCommand(cmd, canonicalScript string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if trimmed == "" {
+	tokens, ok := splitShellTokens(strings.TrimSpace(cmd))
+	if !ok || len(tokens) == 0 {
 		return false
 	}
-	if strings.Contains(trimmed, "gaffer runner status") {
-		return true
+	if len(tokens) == 1 {
+		clean := filepath.Clean(tokens[0])
+		if canonicalScript != "" && clean == filepath.Clean(canonicalScript) {
+			return true
+		}
+		gafferSuffix := filepath.Join("gaffer", "plugins", AgyPluginDirName, "scripts", "statusline.py")
+		pluginSuffix := filepath.Join("plugins", AgyPluginDirName, "scripts", "statusline.py")
+		return clean == gafferSuffix ||
+			strings.HasSuffix(clean, string(filepath.Separator)+gafferSuffix) ||
+			clean == pluginSuffix ||
+			strings.HasSuffix(clean, string(filepath.Separator)+pluginSuffix)
 	}
-	unquoted := filepath.Clean(unquoteShellPath(trimmed))
-	if canonicalScript != "" && unquoted == filepath.Clean(canonicalScript) {
-		return true
-	}
-	return strings.HasSuffix(unquoted, filepath.Join("gaffer", "plugins", AgyPluginDirName, "scripts", "statusline.py")) ||
-		strings.HasSuffix(unquoted, filepath.Join("plugins", AgyPluginDirName, "scripts", "statusline.py"))
+	return len(tokens) >= 3 &&
+		filepath.Base(tokens[0]) == "gaffer" &&
+		tokens[1] == "runner" &&
+		tokens[2] == "status"
 }
 
 func gafferStatusLineCommandExists(cmd string) bool {
-	trimmed := strings.TrimSpace(cmd)
-	if strings.Contains(trimmed, "gaffer runner status") {
+	tokens, ok := splitShellTokens(strings.TrimSpace(cmd))
+	if !ok || len(tokens) == 0 {
+		return false
+	}
+	if len(tokens) >= 3 && filepath.Base(tokens[0]) == "gaffer" && tokens[1] == "runner" && tokens[2] == "status" {
 		return true
 	}
-	path := unquoteShellPath(trimmed)
-	info, err := os.Stat(path)
+	if len(tokens) != 1 {
+		return false
+	}
+	info, err := os.Stat(tokens[0])
 	return err == nil && !info.IsDir()
 }
 
@@ -557,13 +664,15 @@ func writeSettingsJSONAtomic(targetPath string, fileMode fs.FileMode, settings m
 type agyStatusLineUpdate struct {
 	Enabled         bool
 	Removed         bool
+	KeptDisabled    bool
 	PreservedCustom string
 }
 
 // updateAgySettings preserves all existing settings in ~/.gemini/antigravity-cli/settings.json
 // and configures/enables statusLine atomically. If a user already configured an unrelated custom
-// statusLine command, it is left untouched on both install and uninstall.
-func updateAgySettings(settingsPath, scriptPath string, removeOnly bool) (agyStatusLineUpdate, error) {
+// statusLine command, it is left untouched on both install and uninstall. During automatic
+// installs (e.g. from `gaffer runner add`), a deliberately disabled gaffer statusLine is left off.
+func updateAgySettings(settingsPath, scriptPath string, removeOnly, automatic bool) (agyStatusLineUpdate, error) {
 	settings, targetPath, fileMode, err := readSettingsJSON(settingsPath)
 	if err != nil {
 		return agyStatusLineUpdate{}, err
@@ -589,6 +698,12 @@ func updateAgySettings(settingsPath, scriptPath string, removeOnly bool) (agySta
 
 	if existingCmd != "" && !isGafferAgyStatusLineCommand(existingCmd, scriptPath) {
 		return agyStatusLineUpdate{PreservedCustom: existingCmd}, nil
+	}
+
+	if automatic && sl != nil && existingCmd != "" {
+		if enabled, _ := sl["enabled"].(bool); !enabled {
+			return agyStatusLineUpdate{KeptDisabled: true}, nil
+		}
 	}
 
 	updated := map[string]any{}

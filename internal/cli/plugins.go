@@ -74,6 +74,8 @@ func (a *App) runPlugins(_ context.Context, args []string) error {
 				note = "installed (custom statusLine kept)"
 			}
 			fmt.Fprintf(a.Out, "%s %-22s %s\n", st.Green("✓"), "Antigravity plugin", note)
+		} else if rep.AgyHookInstalled && rep.AgyCustomStatusLine {
+			fmt.Fprintf(a.Out, "%s %-22s %s\n", st.Yellow("!"), "Antigravity plugin", st.Dim("custom statusLine present but disabled (enable in ~/.gemini/antigravity-cli/settings.json)"))
 		} else if rep.AgyHookInstalled {
 			fmt.Fprintf(a.Out, "%s %-22s %s\n", st.Yellow("!"), "Antigravity plugin", st.Dim("CLI statusLine not enabled (run `gaffer plugins install --agy`)"))
 		} else {

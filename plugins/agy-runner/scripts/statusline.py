@@ -18,6 +18,9 @@ RESET = "\x1b[0m"
 TURQUOISE = "\x1b[38;2;64;224;208m"
 YELLOW = "\x1b[33m"
 RED = "\x1b[31m"
+# Allow cold multi-runner / busy-job polls to finish and populate gaffer's shared
+# cache (matching claude-runner's 25s budget); warm cache hits return in ~15ms.
+STATUS_TIMEOUT_SECS = 20.0
 
 
 def extract_dir(payload: dict) -> str:
@@ -73,7 +76,7 @@ def render(payload: dict, *, no_color: bool | None = None) -> str:
             cmd,
             capture_output=True,
             text=True,
-            timeout=5.0,
+            timeout=STATUS_TIMEOUT_SECS,
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
