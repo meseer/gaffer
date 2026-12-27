@@ -1,0 +1,28 @@
+# Automatically retries PR review runs on meseer/gaffer once provider quota cooldowns expire.
+
+name: Review retry
+
+on:
+  schedule:
+    - cron: '8,23,38,53 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: review-retry
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: write
+  statuses: write
+  pull-requests: read
+
+jobs:
+  retry:
+    uses: meseer/gaffer/.github/workflows/review-retry.yml@v0
+    with:
+      # Public repo: run on GitHub-hosted ubuntu-latest (free on public repos; never self-hosted).
+      runner: '"ubuntu-latest"'
+    secrets:
+      GAFFER_APP_ID: ${{ secrets.GAFFER_APP_ID }}
+      GAFFER_APP_PRIVATE_KEY: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}

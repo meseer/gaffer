@@ -31,6 +31,8 @@ jobs:
     with:
       # Public repo: review on GitHub-hosted Claude Actions (never attach a self-hosted runner).
       backends: '["claude"]'
+      standards_paths: |
+        docs/adr/*.md
       high_risk_globs: |
         modules/*
     secrets:
