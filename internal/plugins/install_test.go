@@ -126,10 +126,33 @@ func TestInstallReplacesLegacyClaudePluginPreservesOtherSettingsAndLinksAgy(t *t
 	if info.Mode()&0o111 == 0 {
 		t.Errorf("expected %s to be executable, mode=%v", hookScript, info.Mode())
 	}
+	statusLineScript := filepath.Join(target, "scripts", "statusline.py")
+	slInfo, err := os.Stat(statusLineScript)
+	if err != nil {
+		t.Fatalf("missing extracted Agy statusline script: %v", err)
+	}
+	if slInfo.Mode()&0o111 == 0 {
+		t.Errorf("expected %s to be executable, mode=%v", statusLineScript, slInfo.Mode())
+	}
 
-	// Verify Status reports both installed.
+	// Verify Agy CLI settings.json has statusLine configured and enabled.
+	agySettings := filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
+	agyRaw, err := os.ReadFile(agySettings)
+	if err != nil {
+		t.Fatalf("expected Agy settings.json at %s: %v", agySettings, err)
+	}
+	var agyGot map[string]any
+	if err := json.Unmarshal(agyRaw, &agyGot); err != nil {
+		t.Fatalf("Agy settings.json invalid JSON: %v", err)
+	}
+	sl, _ := agyGot["statusLine"].(map[string]any)
+	if sl == nil || sl["type"] != "command" || sl["enabled"] != true || sl["stack_with_default"] != true || sl["command"] != shellQuoteIfNeeded(statusLineScript) {
+		t.Fatalf("unexpected Agy statusLine after Install: %#v", sl)
+	}
+
+	// Verify Status reports both installed and Agy statusLine active.
 	rep, err := Status(Options{HomeDir: home})
-	if err != nil || !rep.ClaudeInstalled || !rep.AgyInstalled {
+	if err != nil || !rep.ClaudeInstalled || !rep.AgyInstalled || !rep.AgyStatusLineActive {
 		t.Fatalf("unexpected Status after Install: %+v (err=%v)", rep, err)
 	}
 
@@ -145,6 +168,175 @@ func TestInstallReplacesLegacyClaudePluginPreservesOtherSettingsAndLinksAgy(t *t
 	}
 	if _, err := os.Lstat(agyLink); !os.IsNotExist(err) {
 		t.Fatalf("Uninstall did not remove Agy symlink")
+	}
+	agyRaw2, _ := os.ReadFile(agySettings)
+	var agyGot2 map[string]any
+	_ = json.Unmarshal(agyRaw2, &agyGot2)
+	if _, stillHas := agyGot2["statusLine"]; stillHas {
+		t.Fatalf("Uninstall did not clear gaffer statusLine from Agy settings.json: %#v", agyGot2)
+	}
+}
+
+func TestAgyInstallEnablesDisabledStatusLinePreservesSettingsAndCustomCommands(t *testing.T) {
+	home := t.TempDir()
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyCLIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agySettings := filepath.Join(agyCLIDir, "settings.json")
+	initial := `{
+  "colorScheme": "dark",
+  "permissions": {
+    "allow": ["command(a && b < c)"]
+  },
+  "bigId": 9007199254740993,
+  "statusLine": {
+    "type": "",
+    "command": "",
+    "enabled": false
+  }
+}
+`
+	if err := os.WriteFile(agySettings, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry-run makes zero mutations.
+	var dryOut bytes.Buffer
+	if err := Install(Options{HomeDir: home, OnlyAgy: true, DryRun: true, Out: &dryOut}); err != nil {
+		t.Fatalf("DryRun Install failed: %v", err)
+	}
+	afterDry, _ := os.ReadFile(agySettings)
+	if string(afterDry) != initial {
+		t.Fatalf("DryRun modified %s:\n%s", agySettings, string(afterDry))
+	}
+
+	// Real install enables statusLine and preserves unrelated settings, HTML chars, big ints, and 0600 perms.
+	var out bytes.Buffer
+	if err := Install(Options{HomeDir: home, OnlyAgy: true, Out: &out}); err != nil {
+		t.Fatalf("Install --agy failed: %v", err)
+	}
+	info, err := os.Stat(agySettings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("expected 0600 perms preserved on %s, got %o", agySettings, info.Mode().Perm())
+	}
+	raw, _ := os.ReadFile(agySettings)
+	if strings.Contains(string(raw), `\u0026`) || !strings.Contains(string(raw), `"command(a && b < c)"`) {
+		t.Fatalf("Agy settings.json HTML-escaped permissions:\n%s", string(raw))
+	}
+	if !strings.Contains(string(raw), "9007199254740993") {
+		t.Fatalf("Agy settings.json rounded large int:\n%s", string(raw))
+	}
+
+	// If user disables gaffer's statusLine and adds padding, Status reports not active and re-install re-enables while keeping padding.
+	var cur map[string]any
+	_ = json.Unmarshal(raw, &cur)
+	sl := cur["statusLine"].(map[string]any)
+	sl["enabled"] = false
+	sl["padding"] = 1
+	disabledBytes, _ := json.MarshalIndent(cur, "", "  ")
+	if err := os.WriteFile(agySettings, disabledBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	repDisabled, err := Status(Options{HomeDir: home})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !repDisabled.AgyHookInstalled || repDisabled.AgyStatusLineActive || repDisabled.AgyInstalled {
+		t.Fatalf("expected AgyHookInstalled=true, AgyStatusLineActive=false, AgyInstalled=false when disabled; got %+v", repDisabled)
+	}
+
+	if err := Install(Options{HomeDir: home, OnlyAgy: true, Out: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("Re-install failed: %v", err)
+	}
+	rawRe, _ := os.ReadFile(agySettings)
+	var reGot map[string]any
+	_ = json.Unmarshal(rawRe, &reGot)
+	reSL := reGot["statusLine"].(map[string]any)
+	if reSL["enabled"] != true || reSL["padding"] != float64(1) || reSL["stack_with_default"] != true {
+		t.Fatalf("expected re-install to re-enable statusLine and keep padding=1, got %#v", reSL)
+	}
+
+	// Custom non-gaffer statusLine must never be clobbered on Install or Uninstall.
+	custom := `{"colorScheme":"dark","statusLine":{"type":"command","command":"~/my-status.sh","enabled":true}}`
+	if err := os.WriteFile(agySettings, []byte(custom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var customOut bytes.Buffer
+	if err := Install(Options{HomeDir: home, OnlyAgy: true, Out: &customOut}); err != nil {
+		t.Fatalf("Install with custom statusLine failed: %v", err)
+	}
+	if !strings.Contains(customOut.String(), "Kept existing custom statusLine") {
+		t.Errorf("expected custom statusLine preservation notice:\n%s", customOut.String())
+	}
+	rawCustom, _ := os.ReadFile(agySettings)
+	if !strings.Contains(string(rawCustom), "~/my-status.sh") {
+		t.Fatalf("Install overwrote custom statusLine:\n%s", string(rawCustom))
+	}
+	repCustom, err := Status(Options{HomeDir: home})
+	if err != nil || !repCustom.AgyInstalled || !repCustom.AgyCustomStatusLine {
+		t.Fatalf("expected AgyInstalled=true, AgyCustomStatusLine=true; got %+v (err=%v)", repCustom, err)
+	}
+	if err := Uninstall(Options{HomeDir: home, Out: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("Uninstall with custom statusLine failed: %v", err)
+	}
+	rawAfterUninstall, _ := os.ReadFile(agySettings)
+	if !strings.Contains(string(rawAfterUninstall), "~/my-status.sh") {
+		t.Fatalf("Uninstall clobbered custom statusLine:\n%s", string(rawAfterUninstall))
+	}
+}
+
+func TestAgyInstallHandlesSpacesInHomeAndSymlinkedSettings(t *testing.T) {
+	base := t.TempDir()
+	home := filepath.Join(base, "Jane Doe")
+	dotfiles := filepath.Join(base, "dotfiles")
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(dotfiles, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(agyCLIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realSettings := filepath.Join(dotfiles, "agy-settings.json")
+	if err := os.WriteFile(realSettings, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkSettings := filepath.Join(agyCLIDir, "settings.json")
+	if err := os.Symlink(realSettings, linkSettings); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Install(Options{HomeDir: home, OnlyAgy: true, Out: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("Install with spaces + symlink failed: %v", err)
+	}
+	info, err := os.Lstat(linkSettings)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %s to remain a symlink", linkSettings)
+	}
+	raw, _ := os.ReadFile(realSettings)
+	var got map[string]any
+	_ = json.Unmarshal(raw, &got)
+	sl := got["statusLine"].(map[string]any)
+	cmd, _ := sl["command"].(string)
+	if !strings.HasPrefix(cmd, "'") || !strings.HasSuffix(cmd, "'") {
+		t.Fatalf("expected path with space to be single-quoted, got %q", cmd)
+	}
+	rep, err := Status(Options{HomeDir: home})
+	if err != nil || !rep.AgyInstalled || !rep.AgyStatusLineActive {
+		t.Fatalf("expected quoted command to pass Status, got %+v (err=%v)", rep, err)
+	}
+	if err := Uninstall(Options{HomeDir: home, Out: &bytes.Buffer{}}); err != nil {
+		t.Fatalf("Uninstall with spaces + symlink failed: %v", err)
+	}
+	raw2, _ := os.ReadFile(realSettings)
+	var got2 map[string]any
+	_ = json.Unmarshal(raw2, &got2)
+	if _, ok := got2["statusLine"]; ok {
+		t.Fatalf("expected quoted gaffer statusLine to be removed on Uninstall, got %#v", got2)
 	}
 }
 

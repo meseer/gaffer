@@ -30,9 +30,17 @@ func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t 
 	if err := store.Save(context.Background(), "meseer", savedApp); err != nil {
 		t.Fatal(err)
 	}
-	// Mark Antigravity plugin as already installed (and no Claude dir) so step 3 skips prompting.
+	// Mark Antigravity plugin + enabled CLI statusLine as already installed (and no Claude dir) so step 3 skips prompting.
 	agyLink := filepath.Join(home, ".gemini", "config", "plugins", "gaffer-runner")
 	if err := os.MkdirAll(agyLink, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyCLIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyCLIDir, "settings.json"),
+		[]byte(`{"statusLine":{"type":"command","command":"gaffer runner status --short","enabled":true,"stack_with_default":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

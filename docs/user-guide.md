@@ -124,8 +124,10 @@ gaffer auth codex     # Refresh Codex login under ci
 - **Claude Code:** Live `AbovePrompt` status band (`gaffer plugins install --claude`, or
   `--replace-legacy` if upgrading from pitchside's legacy `tools/ci-runner/mod`). Restart
   Claude Code after installing.
-- **Antigravity (`agy`):** `SessionStart` banner on every new session + debounced
-  `PreInvocation` alerts when a runner goes offline or disk gets low.
+- **Antigravity (`agy`):** Live CLI `statusLine` bar (`stack_with_default: true` in
+  `~/.gemini/antigravity-cli/settings.json`, enabled automatically by
+  `gaffer plugins install --agy`), plus `SessionStart` / `PreInvocation` hooks for the
+  desktop App. Restart `agy` after installing.
 - **Codex / tmux / SwiftBar:** Wire `gaffer runner status --short` (see
   [`docs/status.md`](status.md)).
 
@@ -181,5 +183,5 @@ gaffer enable --local dependabot        # Writes files into working tree without
 | Dependabot posts "labels don't exist" warning | Run `gaffer enable dependabot` (creates any missing labels in `.github/dependabot.yml`) or verify via `gaffer doctor`. |
 | Replying to an inline review comment didn't re-run review | Post one top-level PR comment summarizing your replies (`F1`, `F2`, …) from the **repository owner's** account (inline replies don't trigger `issue_comment`, and comments from non-owners require a push to start a new round). |
 | Claude Code doesn't show the gaffer runner bar | Run `gaffer plugins status`; if legacy pitchside plugin is kept, run `gaffer plugins install --claude --replace-legacy` and restart Claude Code. |
-| Antigravity didn't show the runner banner | `SessionStart` fires once when a **new** session starts; start a fresh `agy` session. |
+| Antigravity CLI doesn't show the runner bar | Run `gaffer plugins status`; if `CLI statusLine not enabled`, run `gaffer plugins install --agy` and restart `agy` (or check `/statusline` in `agy`). |
 | Dependabot PR passed all checks but didn't auto-merge | Check if it's a major bump, `0.x` minor bump, raw SHA bump, has a human commit, or lacks `DEPENDABOT_APP_*` (`gaffer auth dependabot`). |

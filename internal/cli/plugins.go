@@ -68,7 +68,17 @@ func (a *App) runPlugins(_ context.Context, args []string) error {
 			}
 		}
 		printLine("Claude Code plugin", rep.ClaudeDetected, rep.ClaudeInstalled)
-		printLine("Antigravity plugin", rep.AgyDetected, rep.AgyInstalled)
+		if rep.AgyInstalled {
+			note := "installed (CLI statusLine enabled)"
+			if rep.AgyCustomStatusLine {
+				note = "installed (custom statusLine kept)"
+			}
+			fmt.Fprintf(a.Out, "%s %-22s %s\n", st.Green("✓"), "Antigravity plugin", note)
+		} else if rep.AgyHookInstalled {
+			fmt.Fprintf(a.Out, "%s %-22s %s\n", st.Yellow("!"), "Antigravity plugin", st.Dim("CLI statusLine not enabled (run `gaffer plugins install --agy`)"))
+		} else {
+			printLine("Antigravity plugin", rep.AgyDetected, false)
+		}
 		fmt.Fprintf(a.Out, "%s %-22s %s\n", st.Dim("-"), "Codex / tmux", st.Dim("use `gaffer runner status --short` (see docs/status.md)"))
 		return nil
 

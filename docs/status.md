@@ -26,7 +26,7 @@ gaffer runner status --watch      # Live ANSI-colored terminal pane (30s refresh
 | Agent | Integration | How it works |
 |---|---|---|
 | **Claude Code** | [`plugins/claude-runner/`](../plugins/claude-runner/README.md) | Live turquoise/yellow/red `AbovePrompt` band with clickable PR links and offline/low-disk toasts. Polls `gaffer runner status --json` every 30s (0 model tokens). |
-| **Antigravity (`agy`)** | [`plugins/agy-runner/`](../plugins/agy-runner/README.md) | `SessionStart` inline banner + debounced `PreInvocation` alerts via `metadata.user_markdown` with `systemMessage: ""` (0 model tokens). |
+| **Antigravity (`agy`)** | [`plugins/agy-runner/`](../plugins/agy-runner/README.md) | Live CLI `statusLine` (`stack_with_default: true` in `~/.gemini/antigravity-cli/settings.json`, enabled automatically by `gaffer plugins install --agy`) plus `SessionStart`/`PreInvocation` hooks (`metadata.user_markdown` with `systemMessage: ""`) for the desktop App (0 model tokens). |
 | **Codex CLI (and universal live bar)** | `tmux` / Zellij / SwiftBar / `gaffer runner status --watch` | Codex does not expose custom UI plugin bands; run `gaffer runner status --short` in your tmux status bar or `gaffer runner status --watch` in a split pane for identical always-visible live status across Codex, Agy, and Claude. |
 
 ### tmux status bar example

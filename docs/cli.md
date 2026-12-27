@@ -80,7 +80,7 @@ Installs and manages the embedded zero-token runner status plugins (no git clone
 ```bash
 gaffer plugins install              # auto-detect Claude Code & Antigravity, install embedded plugins
 gaffer plugins install --claude     # Claude Code only (updates ~/.claude/settings.json atomically)
-gaffer plugins install --agy        # Antigravity only (links ~/.gemini/config/plugins/gaffer-runner)
+gaffer plugins install --agy        # Antigravity only (links ~/.gemini/config/plugins/gaffer-runner and enables CLI statusLine in ~/.gemini/antigravity-cli/settings.json)
 gaffer plugins status               # show installed status plugins
 gaffer plugins uninstall            # remove gaffer plugin registrations cleanly
 ```
