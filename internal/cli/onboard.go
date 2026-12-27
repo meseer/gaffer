@@ -268,7 +268,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			fmt.Fprintln(a.Out)
 
 			if *dryRun {
-				fmt.Fprintf(a.Out, "  %s Would ask whether to replace %s with gaffer's review-gated workflow ([R]eplace / [k]eep / [d] Compare with AI)\n\n",
+				fmt.Fprintf(a.Out, "  %s Would ask whether to replace %s with gaffer's review-gated workflow ([R]eplace / [k]eep / [c] Compare with AI)\n\n",
 					st.Dim("[dry-run]"), customDepWF.RelPath)
 			} else if *yes {
 				// Unattended --yes never deletes a repo's custom workflow silently.
@@ -290,7 +290,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 						{Key: 'k', Label: "Keep current"},
 					}
 					if !compared {
-						opts = append(opts, term.ChoiceOption{Key: 'd', Label: "Compare with AI"})
+						opts = append(opts, term.ChoiceOption{Key: 'c', Label: "Compare with AI"})
 					}
 					choice, cErr := prompter.Choose(ctx, "Switch to gaffer's review-gated Dependabot auto-merge?", opts)
 					if cErr != nil {
@@ -300,7 +300,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 							return cErr
 						}
 					}
-					if choice == 'd' {
+					if choice == 'c' {
 						ExplainDependabotReplacement(ctx, a.Exec, *customDepWF, gafferDepYAML, a.Out)
 						compared = true
 						continue

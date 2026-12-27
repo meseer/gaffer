@@ -38,7 +38,7 @@ friction points:
     status plugins (silently preserving legacy Claude plugins), and auto-applying a saved
     `gaffer[bot]` App from Keychain (mirroring to Dependabot secrets). Prompts (with
     single-keypress TTY input) **only** for genuine decisions, `sudo`, or browser auth —
-    including `[R] Replace / [k] Keep / [d] Compare with AI` when a dedicated custom
+    including `[R] Replace / [k] Keep / [c] Compare with AI` when a dedicated custom
     Dependabot auto-merge workflow already exists (while keeping multi-job CI workflows
     intact). Never launches browsers or deletes custom workflows under `--yes`, and
     treats EOF/`/dev/null` as No.

@@ -12,7 +12,7 @@ import (
 
 // ChoiceOption describes one single-keypress option in Prompter.Choose.
 type ChoiceOption struct {
-	Key     byte   // single lowercase ASCII key, e.g. 'r', 'k', 'd'
+	Key     byte   // single lowercase ASCII key, e.g. 'r', 'k', 'c'
 	Label   string // short human-readable label, e.g. "Replace", "Keep current"
 	Default bool   // chosen when pressing Enter
 }
