@@ -33,6 +33,11 @@ on:
         type: string
         required: false
         default: review
+      allow_zero_minor:
+        description: Auto-merge 0.x minor bumps when review and checks pass ('true', 'false', or '' to use .github/gaffer.yml / default true)
+        type: string
+        required: false
+        default: ''
       extra_rules:
         description: Optional JSON array of extra bot-branch auto-merge rules
         type: string
@@ -89,5 +94,6 @@ jobs:
         with:
           base_branch: ${{ inputs.base_branch || github.event.repository.default_branch || 'main' }}
           status_context: ${{ inputs.status_context }}
+          allow_zero_minor: ${{ inputs.allow_zero_minor }}
           extra_rules: ${{ inputs.extra_rules }}
           dry_run: ${{ inputs.dry_run && 'true' || 'false' }}

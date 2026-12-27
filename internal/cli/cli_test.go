@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/meseer/gaffer/internal/executil"
+	"github.com/meseer/gaffer/internal/ghapp"
 )
 
 type stubExec struct {
@@ -172,11 +173,18 @@ func TestOnboardEOFDefaultsToNo(t *testing.T) {
 		},
 	}
 	var out, errBuf bytes.Buffer
-	// Empty stdin (EOF) without --yes must NOT write files or register a runner (S1).
-	app := &App{Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf, LaunchDaemonsDir: t.TempDir(), HomeDir: t.TempDir()}
+	// Empty stdin (EOF) without --yes must NOT register a runner (sudo) or launch browser auth (S1).
+	app := &App{
+		Version: "test", Exec: fx, In: strings.NewReader(""), Out: &out, Err: &errBuf,
+		LaunchDaemonsDir: t.TempDir(), HomeDir: t.TempDir(),
+		CreateAppFunc: func(_ context.Context, _ ghapp.ManifestSpec, _ ghapp.CreateOptions) (ghapp.AppCredentials, error) {
+			t.Fatalf("S1: EOF without --yes must never launch browser App creation")
+			return ghapp.AppCredentials{}, nil
+		},
+	}
 	_ = app.Run(context.Background(), []string{"onboard", "--dir", dir, "--dry-run"})
-	if strings.Contains(out.String(), "[dry-run] write") || strings.Contains(out.String(), "[dry-run] LaunchDaemon:") {
-		t.Fatalf("S1: EOF without --yes must default to No, got:\n%s", out.String())
+	if strings.Contains(out.String(), "[dry-run] LaunchDaemon:") {
+		t.Fatalf("S1: EOF without --yes must default runner prompt to No, got:\n%s", out.String())
 	}
 }
 
@@ -244,6 +252,55 @@ func TestDoctorFailsOnOfflineRunnerAndBadGafferYML(t *testing.T) {
 	}
 }
 
+func TestDoctorPublicRepoCleanAndRejectsSelfHostedRunner(t *testing.T) {
+	dir := t.TempDir()
+	baseOutputs := func(runnersJSON string) map[string]string {
+		return map[string]string{
+			"gh auth status":                  "Logged in",
+			"id ci":                           "uid=502(ci)",
+			"df -h /":                         "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+			"gh api repos/meseer/public-repo": `{"full_name":"meseer/public-repo","private":false,"default_branch":"main"}`,
+			"gh api repos/meseer/public-repo/actions/runners":              runnersJSON,
+			"gh variable list --repo meseer/public-repo --json name,value": `[{"name":"REVIEW_BACKEND","value":"claude"}]`,
+			"gh secret list --repo meseer/public-repo --json name":         `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+		}
+	}
+
+	// 1. Clean public repo: no false self-hosted runner warnings.
+	var out, errBuf bytes.Buffer
+	app := &App{
+		Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(),
+		Exec: stubExec{
+			outputs: baseOutputs(`{"runners":[]}`),
+			errs:    map[string]error{"git -C " + dir + " remote get-url origin": fmt.Errorf("no git")},
+		},
+		Out: &out, Err: &errBuf,
+	}
+	if err := app.Run(context.Background(), []string{"doctor", "meseer/public-repo", "--dir", dir}); err != nil {
+		t.Fatalf("clean public repo doctor failed: %v\n%s", err, out.String())
+	}
+	if !strings.Contains(out.String(), "GitHub-hosted (public repo)") || strings.Contains(out.String(), "gaffer runner add meseer/public-repo") {
+		t.Errorf("unexpected public repo doctor output:\n%s", out.String())
+	}
+
+	// 2. Public repo with self-hosted runner attached must fail doctor.
+	out.Reset()
+	appBad := &App{
+		Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(),
+		Exec: stubExec{
+			outputs: baseOutputs(`{"runners":[{"id":1,"name":"bad-ci","status":"online"}]}`),
+			errs:    map[string]error{"git -C " + dir + " remote get-url origin": fmt.Errorf("no git")},
+		},
+		Out: &out, Err: &errBuf,
+	}
+	if err := appBad.Run(context.Background(), []string{"doctor", "meseer/public-repo", "--dir", dir}); err == nil {
+		t.Fatalf("expected doctor failure for self-hosted runner on public repo:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "self-hosted runners must not be attached to a public repository") {
+		t.Errorf("expected SEC-3 error in doctor output:\n%s", out.String())
+	}
+}
+
 func TestValidateGafferYMLReviewAvatar(t *testing.T) {
 	for _, valid := range []string{
 		"review:\n  avatar: off\n",
@@ -251,6 +308,8 @@ func TestValidateGafferYMLReviewAvatar(t *testing.T) {
 		"review:\n  avatar: random\n",
 		"review:\n  avatar: soccer-owl\n",
 		"review:\n  avatar: \"film-cat\"\n",
+		"dependabot:\n  zero_minor_auto_merge: true\n",
+		"dependabot:\n  zero_minor_auto_merge: false\n",
 	} {
 		if err := ValidateGafferYML(valid); err != nil {
 			t.Errorf("ValidateGafferYML(%q) failed unexpectedly: %v", valid, err)
@@ -258,6 +317,10 @@ func TestValidateGafferYMLReviewAvatar(t *testing.T) {
 	}
 	for _, invalid := range []string{
 		"review:\n  avatar: pirate\n",
+		"dependabot:\n  zero_minor_auto_merge: maybe\n",
+		"dependabot:\n  zero_minor_auto_merge: [true]\n",
+		"dependabot:\n  zero_minor_auto_merge:\n    - true\n",
+		"dependabot:\n  unknown_key: true\n",
 		"review:\n  avatar: [film-owl]\n",
 		"review:\n  avatar:\n    - film-owl\n",
 	} {

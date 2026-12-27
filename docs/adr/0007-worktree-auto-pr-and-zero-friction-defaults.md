@@ -31,20 +31,26 @@ friction points:
     `gaffer/enable-<modules>` if one already exists, push and open a single PR, and
     remove the temporary worktree—leaving the user's checkout and WIP completely clean.
 - **Guided single-command `gaffer onboard`:**
-  - Interactively selects `review`, `steward`, and `dependabot` (all default Yes; `--modules`,
-    `--no-steward`, `--no-dependabot` for scripting), opens **one single PR**, skips
-    already-healthy steps (public repos, already-online review runners, already-installed
-    plugins, already-configured secrets), mirrors saved `gaffer[bot]` secrets to
-    Dependabot immediately, and offers per-repo Dependabot merge App + Mac runner login
-    setup inline (never launching browsers under `--yes`, and treating EOF/`/dev/null`
-    as No).
+  - *(Amended in PR #26:)* Applies sensible defaults automatically with zero prompts —
+    enabling `review`, `steward`, and `dependabot` (`--modules`, `--no-steward`,
+    `--no-dependabot` to customize), adopting existing `meseer/gaffer` workflows under
+    any filename (opening no PR when nothing needs writing), auto-installing missing TUI
+    status plugins (silently preserving legacy Claude plugins), and auto-applying a saved
+    `gaffer[bot]` App from Keychain (mirroring to Dependabot secrets). Prompts (with
+    single-keypress TTY input) **only** for genuine decisions, `sudo`, or browser auth —
+    including `[R] Replace / [k] Keep / [d] Compare with AI` when a dedicated custom
+    Dependabot auto-merge workflow already exists (while keeping multi-job CI workflows
+    intact). Never launches browsers or deletes custom workflows under `--yes`, and
+    treats EOF/`/dev/null` as No.
 - **Merge-ready Dependabot generation:**
   - `DetectWorkflowNames` parses the `on:` block (handling quoted `"on":`/`'on':` and
     column-0 lists) and includes only workflows triggered by `pull_request`,
-    `pull_request_target`, or `push`.
-  - `GenerateDependabotYML` auto-excludes `0.x` dependencies from `package.json` (and
-    workspace child packages) via `exclude-patterns` on `groups.npm` and scopes
-    `groups.actions` to `update-types: [minor, patch]`.
+    `pull_request_target`, or `push` (skipping dedicated single-job Dependabot auto-merge
+    workflows while keeping multi-job CI workflows).
+  - `GenerateDependabotYML` scopes `groups.actions` to `update-types: [minor, patch]`
+    *(Amended in PR #26: removed `0.x` npm `exclude-patterns` because `merge.py` now
+    auto-merges `0.x` minor bumps by default once `review` passes, controllable via
+    `dependabot.zero_minor_auto_merge: false` in `.github/gaffer.yml`.)*
   - `ensureDependabotLabels` parses `labels:` from `.github/dependabot.yml` (inline and
     block lists, including same-indent lists) and creates any missing GitHub labels
     automatically, with `gaffer doctor` verifying them.

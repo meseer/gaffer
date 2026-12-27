@@ -10,6 +10,10 @@ inputs:
     description: Required commit status context (default review; set empty to rely only on check runs)
     required: false
     default: review
+  allow_zero_minor:
+    description: Auto-merge 0.x minor bumps ('true', 'false', or '' to read .github/gaffer.yml / default true)
+    required: false
+    default: ''
   extra_rules:
     description: Optional JSON array of extra bot-branch auto-merge rules
     required: false
@@ -27,10 +31,14 @@ runs:
       env:
         BASE_BRANCH: ${{ inputs.base_branch }}
         STATUS_CONTEXT: ${{ inputs.status_context }}
+        ALLOW_ZERO_MINOR: ${{ inputs.allow_zero_minor }}
         EXTRA_RULES_JSON: ${{ inputs.extra_rules }}
         DRY_RUN: ${{ inputs.dry_run }}
       run: |
         args=(--base-branch "$BASE_BRANCH" --status-context "$STATUS_CONTEXT")
+        if [ -n "$ALLOW_ZERO_MINOR" ]; then
+          args+=(--allow-zero-minor "$ALLOW_ZERO_MINOR")
+        fi
         if [ "$DRY_RUN" = "true" ]; then
           args+=(--dry-run)
         fi

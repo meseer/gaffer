@@ -28,12 +28,10 @@ go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 
 ### `gaffer onboard [owner/repo]`
 
-Guided single-command interactive onboarding with sensible defaults and zero duplicate prompts (configuring the runner, variables, credentials, and logins **before** opening the PR so the first review run succeeds immediately):
-1. Lets you choose modules (`review`, `steward`, `dependabot` — all default Yes).
-2. Registers a headless macOS LaunchDaemon runner under `ci` on private repos (automatically skipped if an online review runner already exists). On public repos, skips the self-hosted runner and sets `REVIEW_BACKEND=claude` (plus `REVIEW_RETRY_RUNNER="ubuntu-latest"` when `review` is enabled and `STEWARD_BACKEND=claude` when `steward` is enabled) if unset.
-3. Installs zero-token Claude Code / Antigravity status plugins if not already installed.
-4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, and checks the reviewer logins on this Mac (or stores `CLAUDE_CODE_OAUTH_TOKEN` for repos on GitHub-hosted runners).
-5. Scaffolds the selected modules into a clean temporary worktree off `origin/<default-branch>`, creates any missing GitHub labels (`dependencies`), opens **one single PR** (leaving your checkout untouched), and runs `gaffer doctor`.
+Guided single-command onboarding that applies sensible defaults automatically and prompts (via single-keypress TTY input) **only** for decisions, `sudo`, or browser auth (configuring the runner, variables, credentials, and logins **before** opening the PR so the first review run succeeds immediately):
+1. **Defaults & local setup (automatic):** Enables `review`, `steward`, and `dependabot` by default (`--modules`, `--no-steward`, `--no-dependabot` to customize), adopts any existing `meseer/gaffer` workflows under any filename (opening no PR if already up to date), sets public-repo variables (`REVIEW_BACKEND=claude`, `REVIEW_RETRY_RUNNER="ubuntu-latest"`, `STEWARD_BACKEND=claude`), auto-installs missing zero-token TUI status plugins (preserving legacy Claude plugins without nagging), and auto-applies your saved `gaffer[bot]` review App from Keychain (mirroring to Dependabot secrets when Dependabot is configured).
+2. **Decisions & interactive auth (prompts only when needed):** Detects existing custom Dependabot auto-merge workflows and offers `[R] Replace with gaffer`, `[k] Keep current`, or `[d] Compare with AI` (for multi-job CI workflows with an embedded auto-merge job, leaves the file intact and names the job to remove manually); confirms before `sudo` Mac runner registration on private repos (skipped if already online); offers the 1-click per-repo Dependabot merge App; and checks required reviewer logins (`agy`, `claude` on Mac, or `CLAUDE_CODE_OAUTH_TOKEN` on public/hosted-Claude repos — never prompting for opt-in `codex`).
+3. **Single PR & health check:** Scaffolds the selected modules (and removes any replaced dedicated custom workflow) inside a clean temporary worktree off `origin/<default-branch>`, creates any missing GitHub labels (`dependencies`), opens **one single PR** (leaving your checkout untouched), and runs `gaffer doctor`.
 
 Flags: `--dir`, `--ref v0`, `--modules review,steward,dependabot`, `--no-steward`, `--no-dependabot`, `--local`, `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
 
@@ -118,4 +116,4 @@ gaffer auth dependabot --pat meseer/repo      # fallback: opens pre-filled fine-
 
 ### `gaffer doctor [owner/repo]`
 
-Verifies `gh` auth, `ci` user, free disk space, LaunchDaemon runner status, and (for the target repo) visibility, registered runners, `REVIEW_RUNNER`, reviewer logins (that the files exist, not that they are still valid), and `CLAUDE_CODE_OAUTH_TOKEN`.
+Verifies `gh` auth, `ci` user, free disk space, LaunchDaemon runner status, `.github/gaffer.yml` syntax, and (for the target repo) visibility, runner posture (online self-hosted runner + `REVIEW_RUNNER` on private repos, or GitHub-hosted mode + `REVIEW_BACKEND` on public repos while flagging any self-hosted runner attached to a public repo), reviewer logins, and `CLAUDE_CODE_OAUTH_TOKEN` / App secrets.

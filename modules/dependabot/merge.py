@@ -6,8 +6,11 @@ caught by the next run or scheduled sweep. A PR merges only when every condition
 
 - Dependabot opened it (`app/dependabot`) and authored every commit on it (`dependabot[bot]`).
   Once a person pushes a fix, that person merges it.
-- Every bump in the commit messages is a minor or patch version (0.x minor counts as
-  major, matching semver). Messages with no readable version pair are rejected.
+- Every bump in the commit messages is a minor or patch version (0.x minor bumps
+  auto-merge by default once review and all checks pass; set
+  `dependabot.zero_minor_auto_merge: false` in `.github/gaffer.yml` or pass
+  `--allow-zero-minor false` to hold 0.x minor bumps for a human). Messages with no
+  readable version pair are rejected.
 - The configured review status context (default `review`) is `SUCCESS`, and every other
   status/check on the head commit completed green (`SUCCESS`, `SKIPPED`, or `NEUTRAL`).
 - GitHub reports the PR `MERGEABLE`, open, non-draft, and targeting `base_branch`.
@@ -29,12 +32,16 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import re
 import subprocess
 import sys
 from typing import Any
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
+import gaffer_yml  # noqa: E402
 
 DEPENDABOT_PR = "app/dependabot"
 DEPENDABOT_COMMIT = "dependabot[bot]"
@@ -104,8 +111,8 @@ def parse_extra_rules(raw: str, base_branch: str = "main") -> list[dict[str, Any
     return rules
 
 
-def major_line(version: str) -> tuple[int, ...] | None:
-    """Return the breaking-change version prefix: (major,) or (0, minor) for 0.x.
+def major_line(version: str, *, allow_zero_minor: bool = True) -> tuple[int, ...] | None:
+    """Return the breaking-change version prefix: (major,), or (0, minor) when 0.x minors are held.
 
     Rejects commit hashes, range prefixes (^, ~), and non-numeric labels (release-3).
     """
@@ -119,12 +126,12 @@ def major_line(version: str) -> tuple[int, ...] | None:
     if not parts or not all(p.isdigit() for p in parts):
         return None
     major = int(parts[0])
-    if major == 0:
+    if major == 0 and not allow_zero_minor:
         return (0, int(parts[1]) if len(parts) > 1 else 0)
     return (major,)
 
 
-def bump_problem(messages: list[str]) -> str | None:
+def bump_problem(messages: list[str], *, allow_zero_minor: bool = True) -> str | None:
     """Return why commit messages hold the PR for a human, or None if all minor/patch."""
     text = "\n".join(messages)
     if "update-type: version-update:semver-major" in text:
@@ -138,7 +145,8 @@ def bump_problem(messages: list[str]) -> str | None:
             return f"an update line it could not read ({line.strip()})"
         old = m.group(1).rstrip(".,;:")
         new = m.group(2).rstrip(".,;:")
-        a, b = major_line(old), major_line(new)
+        a = major_line(old, allow_zero_minor=allow_zero_minor)
+        b = major_line(new, allow_zero_minor=allow_zero_minor)
         if a is None or b is None:
             return f"a version it could not read ({old} to {new})"
         if a != b:
@@ -210,6 +218,7 @@ def verdict(
     base_branch: str = "main",
     status_context: str = "review",
     extra_rules: list[dict[str, Any]] | None = None,
+    allow_zero_minor: bool = True,
 ) -> str | None:
     """Return why this PR waits, or None when it is ready to merge."""
     if pr.get("state") != "OPEN":
@@ -238,7 +247,10 @@ def verdict(
             authors = [a.get("login") for a in (commit.get("authors") or [])]
             if authors != [DEPENDABOT_COMMIT]:
                 return f"commit {commit['oid'][:7]} is not Dependabot's"
-        problem = bump_problem([c.get("messageBody", "") for c in commits])
+        problem = bump_problem(
+            [c.get("messageBody", "") for c in commits],
+            allow_zero_minor=allow_zero_minor,
+        )
         if problem:
             return f"it holds {problem}"
 
@@ -289,6 +301,34 @@ def gh(*args: str, token: str | None = None) -> str:
     ).stdout
 
 
+def resolve_allow_zero_minor(explicit: str, *, repo: str = "") -> bool:
+    """Resolve whether 0.x minor bumps auto-merge: explicit flag/env -> .github/gaffer.yml (default branch) -> True."""
+    raw = (explicit or "").strip().lower()
+    if raw == "true":
+        return True
+    if raw == "false":
+        return False
+    if raw not in ("", "auto"):
+        raise ValueError(f"invalid allow_zero_minor value {explicit!r} (expected true, false, or auto)")
+    if not repo:
+        return True
+    # SEC-2: always read .github/gaffer.yml from the repository's default branch (no ?ref=).
+    endpoint = f"repos/{repo}/contents/.github/gaffer.yml"
+    try:
+        encoded = gh("api", endpoint, "--jq", ".content")
+    except subprocess.CalledProcessError as exc:
+        stderr = (exc.stderr or "").lower()
+        if "404" in stderr or "not found" in stderr:
+            return True
+        raise RuntimeError(f"could not read .github/gaffer.yml from default branch: {exc.stderr.strip()}") from exc
+    content = base64.b64decode(encoded.strip()).decode("utf-8")
+    parsed = gaffer_yml.parse_gaffer_yml(content)
+    setting = parsed.get("dependabot", {}).get("zero_minor_auto_merge")
+    if setting == "false":
+        return False
+    return True
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Auto-merge green minor/patch Dependabot PRs.")
     p.add_argument("--dry-run", action="store_true", help="Print verdicts without merging")
@@ -301,6 +341,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--status-context",
         default=os.environ.get("STATUS_CONTEXT", "review"),
         help="Required commit status context (default: review; pass '' to disable)",
+    )
+    p.add_argument(
+        "--allow-zero-minor",
+        default=os.environ.get("ALLOW_ZERO_MINOR", ""),
+        help="Auto-merge 0.x minor bumps: true, false, or auto (reads .github/gaffer.yml; default true)",
     )
     p.add_argument(
         "--rules",
@@ -320,6 +365,14 @@ def main(argv: list[str]) -> int:
     try:
         extra_rules = parse_extra_rules(rules_raw, base_branch=args.base_branch)
     except ValueError as exc:
+        print(f"::error::{exc}")
+        return 1
+    try:
+        allow_zero_minor = resolve_allow_zero_minor(
+            args.allow_zero_minor,
+            repo=os.environ.get("GH_REPO", "").strip(),
+        )
+    except (ValueError, RuntimeError) as exc:
         print(f"::error::{exc}")
         return 1
 
@@ -379,6 +432,7 @@ def main(argv: list[str]) -> int:
             base_branch=args.base_branch,
             status_context=args.status_context,
             extra_rules=extra_rules,
+            allow_zero_minor=allow_zero_minor,
         )
         if reason:
             print(f"#{pr['number']} waits: {reason}")

@@ -124,9 +124,16 @@ class BumpTest(unittest.TestCase):
     def test_a_security_major_without_update_type_holds(self):
         self.assertIn("2.0.0", merge.bump_problem([SECURITY_MAJOR]) or "")
 
-    def test_a_zero_minor_counts_as_major(self):
-        self.assertIsNotNone(merge.bump_problem([ZERO_MINOR]))
+    def test_zero_minor_auto_merges_by_default_and_holds_when_disabled(self):
+        # Default: 0.x minor bumps auto-merge once review and all checks pass.
+        self.assertIsNone(merge.bump_problem([ZERO_MINOR]))
         self.assertIsNone(merge.bump_problem([ZERO_PATCH]))
+        # 0.x -> 1.0.0 is still a major bump and always held.
+        zero_to_one = SECURITY.replace("1.2.1 to 1.2.2", "0.9.1 to 1.0.0")
+        self.assertIn("1.0.0", merge.bump_problem([zero_to_one]) or "")
+        # Opt-out: allow_zero_minor=False holds 0.x minor bumps while allowing 0.x patches.
+        self.assertIn("0.4.0", merge.bump_problem([ZERO_MINOR], allow_zero_minor=False) or "")
+        self.assertIsNone(merge.bump_problem([ZERO_PATCH], allow_zero_minor=False))
 
     def test_a_message_with_no_versions_is_not_trusted(self):
         self.assertIsNotNone(merge.bump_problem(["Bump something\n\nSigned-off-by: x"]))
@@ -270,6 +277,45 @@ class MainTest(unittest.TestCase):
         self.assertIn("- pnpm/action-setup 6.0.10 to 6.1.0", body)
         self.assertNotIn("Signed-off-by", body)
         self.assertNotIn("the actions group", body)
+
+    def test_resolve_allow_zero_minor_precedence_and_gaffer_yml(self):
+        import base64
+
+        self.assertTrue(merge.resolve_allow_zero_minor("true", repo="meseer/demo"))
+        self.assertFalse(merge.resolve_allow_zero_minor("false", repo="meseer/demo"))
+        with self.assertRaises(ValueError):
+            merge.resolve_allow_zero_minor("maybe", repo="meseer/demo")
+
+        # F4 / SEC-2: reads .github/gaffer.yml from the repository's default branch (no ?ref=).
+        encoded_false = base64.b64encode(b"dependabot:\n  zero_minor_auto_merge: false\n").decode()
+        with mock.patch.object(merge, "gh", return_value=encoded_false) as mocked_gh:
+            self.assertFalse(merge.resolve_allow_zero_minor("", repo="meseer/demo"))
+            mocked_gh.assert_called_once_with("api", "repos/meseer/demo/contents/.github/gaffer.yml", "--jq", ".content")
+
+        # Missing .github/gaffer.yml (404) defaults to True.
+        not_found = subprocess.CalledProcessError(1, "gh", stderr="gh: Not Found (HTTP 404)")
+        with mock.patch.object(merge, "gh", side_effect=not_found):
+            self.assertTrue(merge.resolve_allow_zero_minor("", repo="meseer/demo"))
+
+        # Non-404 API error fails closed.
+        api_err = subprocess.CalledProcessError(1, "gh", stderr="gh: Internal Server Error (HTTP 500)")
+        with mock.patch.object(merge, "gh", side_effect=api_err):
+            with self.assertRaises(RuntimeError):
+                merge.resolve_allow_zero_minor("", repo="meseer/demo")
+
+    def test_main_honors_allow_zero_minor_false(self):
+        zero_pr = pr(
+            commits=[{"oid": "abc1234def", "messageBody": ZERO_MINOR, "authors": [{"login": "dependabot[bot]"}]}]
+        )
+        out = io.StringIO()
+        with mock.patch.object(merge, "gh", return_value=json.dumps(zero_pr)), contextlib.redirect_stdout(out):
+            self.assertEqual(merge.main(["--dry-run", "--allow-zero-minor", "false", "1"]), 0)
+        self.assertIn("waits: it holds a major version bump (0.3.1 to 0.4.0)", out.getvalue())
+
+        out = io.StringIO()
+        with mock.patch.object(merge, "gh", return_value=json.dumps(zero_pr)), contextlib.redirect_stdout(out):
+            self.assertEqual(merge.main(["--dry-run", "--allow-zero-minor", "true", "1"]), 0)
+        self.assertIn("#1 would merge", out.getvalue())
 
 
 if __name__ == "__main__":

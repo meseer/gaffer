@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"flag"
@@ -23,6 +22,7 @@ type EnableOptions struct {
 	Dir                 string
 	Ref                 string
 	Modules             []string
+	RemoveFiles         []string // repo-relative files to delete (e.g. replaced custom Dependabot auto-merge workflow)
 	WithRetry           bool
 	WithConfig          bool
 	WithAgentsMD        bool
@@ -195,9 +195,39 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 
 	wtOpts := opts
 	wtOpts.Dir = tmpWT
+
+	// F1: remove replaced files BEFORE enableFiles so replacing a custom workflow that
+	// shares a target filename (e.g. .github/workflows/dependabot-merge.yml) writes the
+	// gaffer template to the freed path instead of skipping and deleting it.
+	var preRemoved []string
+	for _, rel := range opts.RemoveFiles {
+		cleanRel := filepath.ToSlash(filepath.Clean(rel))
+		full := filepath.Join(tmpWT, filepath.FromSlash(cleanRel))
+		if _, statErr := os.Stat(full); statErr == nil {
+			if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
+				"git", "-C", tmpWT, "rm", "-q", "--", cleanRel); err != nil {
+				return fmt.Errorf("remove %s: %w", cleanRel, err)
+			}
+			preRemoved = append(preRemoved, cleanRel)
+		}
+	}
+
 	written, err := a.enableFiles(wtOpts)
 	if err != nil {
 		return err
+	}
+
+	// Only report files as removed if enableFiles did not rewrite the same path.
+	writtenSet := make(map[string]bool, len(written))
+	for _, rel := range written {
+		writtenSet[filepath.ToSlash(rel)] = true
+	}
+	var removed []string
+	for _, rel := range preRemoved {
+		if !writtenSet[rel] {
+			removed = append(removed, rel)
+			fmt.Fprintf(a.Out, "  %s %s\n", st.Yellow("remove"), rel)
+		}
 	}
 
 	if hasDependabot {
@@ -207,11 +237,11 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 	// F1: drop paths ignored by .gitignore / global excludes (e.g. CLAUDE.md, AGENTS.md)
 	// before staging so one ignored optional file never aborts enable/onboard.
 	staged := filterGitIgnored(ctx, a.Exec, tmpWT, written, a.Out)
-	if len(staged) == 0 {
+	if len(staged) == 0 && len(removed) == 0 {
 		if len(written) == 0 {
-			fmt.Fprintf(a.Out, "%s %s is already up to date on %s (no PR needed)\n", st.Green("✓"), repo, defaultBranch)
+			fmt.Fprintf(a.Out, "  %s %s is already up to date on %s (no PR needed)\n", st.Green("✓"), repo, defaultBranch)
 		} else {
-			fmt.Fprintf(a.Out, "%s All generated files on %s are ignored by .gitignore (no PR needed)\n", st.Yellow("!"), repo)
+			fmt.Fprintf(a.Out, "  %s All generated files on %s are ignored by .gitignore (no PR needed)\n", st.Yellow("!"), repo)
 		}
 		return nil
 	}
@@ -221,7 +251,7 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 		return fmt.Errorf("check temporary worktree status: %w", err)
 	}
 	if strings.TrimSpace(porcelain) == "" {
-		fmt.Fprintf(a.Out, "%s %s is already up to date on %s (no PR needed)\n", st.Green("✓"), repo, defaultBranch)
+		fmt.Fprintf(a.Out, "  %s %s is already up to date on %s (no PR needed)\n", st.Green("✓"), repo, defaultBranch)
 		return nil
 	}
 
@@ -231,7 +261,7 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 		// F2: if an open PR already exists for this branch, reuse it rather than opening a duplicate PR.
 		if openURL, err := a.Exec.Output(ctx, "gh", "pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url"); err == nil {
 			if existingURL := strings.TrimSpace(openURL); existingURL != "" {
-				fmt.Fprintf(a.Out, "%s Open PR already exists: %s (skipping duplicate PR)\n", st.Green("✓"), existingURL)
+				fmt.Fprintf(a.Out, "  %s Open PR already exists: %s (skipping duplicate PR)\n", st.Green("✓"), st.Cyan(existingURL))
 				return nil
 			}
 		}
@@ -241,16 +271,26 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 	title := fmt.Sprintf("Enable gaffer %s", strings.Join(opts.Modules, ", "))
 	var bodyLines []string
 	bodyLines = append(bodyLines, fmt.Sprintf("Generated automatically by `gaffer enable %s`.", strings.Join(opts.Modules, ",")))
-	bodyLines = append(bodyLines, "", "### Files")
-	for _, rel := range staged {
-		bodyLines = append(bodyLines, "- `"+filepath.ToSlash(rel)+"`")
+	if len(staged) > 0 {
+		bodyLines = append(bodyLines, "", "### Files")
+		for _, rel := range staged {
+			bodyLines = append(bodyLines, "- `"+filepath.ToSlash(rel)+"`")
+		}
+	}
+	if len(removed) > 0 {
+		bodyLines = append(bodyLines, "", "### Replaced / removed")
+		for _, rel := range removed {
+			bodyLines = append(bodyLines, "- `"+rel+"`")
+		}
 	}
 	body := strings.Join(bodyLines, "\n") + "\n"
 
-	addArgs := append([]string{"-C", tmpWT, "add", "--"}, staged...)
-	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
-		"git", addArgs...); err != nil {
-		return fmt.Errorf("stage generated files: %w", err)
+	if len(staged) > 0 {
+		addArgs := append([]string{"-C", tmpWT, "add", "--"}, staged...)
+		if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
+			"git", addArgs...); err != nil {
+			return fmt.Errorf("stage generated files: %w", err)
+		}
 	}
 	if err := a.Exec.Run(ctx, executil.RunOptions{Stdout: io.Discard, Stderr: a.Err},
 		"git", "-C", tmpWT, "commit", "-q", "-m", title); err != nil {
@@ -392,17 +432,15 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo s
 	if !hasDependabotMergeApp(actionsSecrets) && (!actionsSecrets[dependabotMergeSecretName] || !depSecrets[dependabotMergeSecretName]) {
 		if allowAuthPrompt && isInteractiveReader(a.In) {
 			fmt.Fprintf(a.Out, "%s Dependabot auto-merge credentials are not configured yet on %s.\n", st.Yellow("!"), repo)
-			fmt.Fprintf(a.Out, "Configure 1-click per-repo Dependabot merge App now? [Y/n] ")
-			line, readErr := bufio.NewReader(a.In).ReadString('\n')
-			// F2: EOF (e.g. stdin=/dev/null or Ctrl-D) must default to No, never Yes.
-			if readErr != nil && line == "" {
-				fmt.Fprintf(a.Out, "\n%s Skipped — run when ready: gaffer auth dependabot %s\n", st.Dim("->"), repo)
+			ok, pErr := term.NewPrompter(a.In, a.Out).Confirm(ctx, "Configure 1-click per-repo Dependabot merge App now?", true)
+			if pErr != nil {
+				return pErr
+			}
+			if !ok {
+				fmt.Fprintf(a.Out, "  %s Skipped — run when ready: %s\n", st.Dim("•"), st.Cyan("gaffer auth dependabot "+repo))
 			} else {
-				ans := strings.TrimSpace(strings.ToLower(line))
-				if ans == "" || ans == "y" || ans == "yes" {
-					if err := a.runAuthDependabot(ctx, []string{"--dir", dir, repo}); err != nil {
-						return err
-					}
+				if err := a.runAuthDependabot(ctx, []string{"--dir", dir, repo}); err != nil {
+					return err
 				}
 			}
 		} else {
@@ -423,8 +461,42 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo s
 }
 
 func (a *App) Enable(opts EnableOptions) error {
-	_, err := a.enableFiles(opts)
-	return err
+	st := term.ForWriter(a.Out)
+	// F1: remove replaced files BEFORE enableFiles so replacing a custom workflow at the
+	// same path (e.g. .github/workflows/dependabot-merge.yml) writes the template cleanly.
+	var preRemoved []string
+	for _, rel := range opts.RemoveFiles {
+		cleanRel := filepath.ToSlash(filepath.Clean(rel))
+		full := filepath.Join(opts.Dir, filepath.FromSlash(cleanRel))
+		if _, statErr := os.Stat(full); statErr != nil {
+			continue
+		}
+		preRemoved = append(preRemoved, cleanRel)
+		if !opts.DryRun {
+			if err := os.Remove(full); err != nil {
+				return fmt.Errorf("remove %s: %w", cleanRel, err)
+			}
+		}
+	}
+	written, err := a.enableFiles(opts)
+	if err != nil {
+		return err
+	}
+	writtenSet := make(map[string]bool, len(written))
+	for _, rel := range written {
+		writtenSet[filepath.ToSlash(rel)] = true
+	}
+	for _, rel := range preRemoved {
+		if writtenSet[rel] {
+			continue
+		}
+		if opts.DryRun {
+			fmt.Fprintf(a.Out, "%s %s %s\n", st.Dim("[dry-run]"), st.Yellow("remove"), rel)
+		} else {
+			fmt.Fprintf(a.Out, "%s %s\n", st.Yellow("remove"), rel)
+		}
+	}
+	return nil
 }
 
 func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
@@ -435,11 +507,12 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 		opts.Dir = "."
 	}
 	type plannedFile struct {
-		rel      string
-		tmpl     string
-		literal  string
-		data     any
-		optional bool // never overwrite unless --force
+		rel       string
+		tmpl      string
+		literal   string
+		data      any
+		optional  bool   // never overwrite unless --force
+		gafferKey string // reusable gaffer workflow key for cross-filename adoption
 	}
 	var files []plannedFile
 
@@ -448,23 +521,26 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 		case "review":
 			wfData := templates.WorkflowData{Ref: opts.Ref}
 			files = append(files, plannedFile{
-				rel:  filepath.Join(".github", "workflows", "review.yml"),
-				tmpl: "review.yml.tmpl",
-				data: wfData,
+				rel:       filepath.Join(".github", "workflows", "review.yml"),
+				tmpl:      "review.yml.tmpl",
+				data:      wfData,
+				gafferKey: "review",
 			})
 			if opts.WithRetry {
 				files = append(files, plannedFile{
-					rel:  filepath.Join(".github", "workflows", "review-retry.yml"),
-					tmpl: "review-retry.yml.tmpl",
-					data: wfData,
+					rel:       filepath.Join(".github", "workflows", "review-retry.yml"),
+					tmpl:      "review-retry.yml.tmpl",
+					data:      wfData,
+					gafferKey: "review-retry",
 				})
 			}
 		case "steward":
 			wfData := templates.WorkflowData{Ref: opts.Ref}
 			files = append(files, plannedFile{
-				rel:  filepath.Join(".github", "workflows", "steward.yml"),
-				tmpl: "steward.yml.tmpl",
-				data: wfData,
+				rel:       filepath.Join(".github", "workflows", "steward.yml"),
+				tmpl:      "steward.yml.tmpl",
+				data:      wfData,
+				gafferKey: "steward",
 			})
 		case "dependabot":
 			workflows := DetectWorkflowNames(opts.Dir)
@@ -475,6 +551,7 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 					Ref:           opts.Ref,
 					WorkflowsList: FormatYAMLStringList(workflows),
 				},
+				gafferKey: "dependabot-merge",
 			})
 			if !opts.DependabotMergeOnly {
 				// F3: never create .github/dependabot.yml when .github/dependabot.yaml already exists.
@@ -517,9 +594,21 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 		)
 	}
 
+	removeSet := make(map[string]bool, len(opts.RemoveFiles))
+	for _, rel := range opts.RemoveFiles {
+		removeSet[filepath.ToSlash(filepath.Clean(rel))] = true
+	}
+
+	adopted := DetectGafferWorkflows(opts.Dir)
 	st := term.ForWriter(a.Out)
 	var written []string
 	for _, f := range files {
+		if f.gafferKey != "" {
+			if existingRel, ok := adopted[f.gafferKey]; ok && existingRel != filepath.ToSlash(f.rel) {
+				fmt.Fprintf(a.Out, "%s    %s %s\n", st.Dim("ok"), existingRel, st.Dim("(already runs gaffer "+f.gafferKey+")"))
+				continue
+			}
+		}
 		dest := filepath.Join(opts.Dir, f.rel)
 		content := f.literal
 		if f.tmpl != "" {
@@ -530,7 +619,7 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 			}
 		}
 		_, statErr := os.Stat(dest)
-		exists := statErr == nil
+		exists := statErr == nil && !(opts.DryRun && removeSet[filepath.ToSlash(f.rel)])
 		if exists {
 			if f.optional {
 				// F10: Never overwrite repo-owned agent instructions or gaffer.yml, even with --force.

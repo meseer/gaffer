@@ -1,16 +1,17 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"strings"
 
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/ghapp"
 	"github.com/meseer/gaffer/internal/macos"
 	"github.com/meseer/gaffer/internal/plugins"
+	"github.com/meseer/gaffer/internal/templates"
 	"github.com/meseer/gaffer/internal/term"
 )
 
@@ -19,7 +20,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Local repository checkout directory (for workflow scaffolding)")
 	ref := fs.String("ref", "v0", "gaffer workflow ref to pin (e.g. v0 or v0.1.0-rc1)")
-	modulesFlag := fs.String("modules", "", "Comma-separated modules to enable (review,steward,dependabot); omit to choose interactively")
+	modulesFlag := fs.String("modules", "", "Comma-separated modules to enable (review,steward,dependabot); default enables all")
 	noSteward := fs.Bool("no-steward", false, "Skip weekly architecture steward module")
 	noDependabot := fs.Bool("no-dependabot", false, "Skip Dependabot grouped updates & auto-merge module")
 	ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS runner user")
@@ -29,7 +30,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	noPruneSchedule := fs.Bool("no-prune-schedule", false, "Do not auto-install the daily 04:30 disk prune LaunchDaemon")
 	noPlugins := fs.Bool("no-plugins", false, "Do not auto-install Claude Code / Antigravity status plugins")
 	withConfig := fs.Bool("with-config", false, "Also create starter .github/gaffer.yml")
-	yes := fs.Bool("yes", false, "Accept default answers without prompting")
+	yes := fs.Bool("yes", false, "Accept sensible defaults without interactive prompts")
 	dryRun := fs.Bool("dry-run", false, "Preview all actions without changing files or system state")
 	if err := parseFlagsAnyOrder(fs, args); err != nil {
 		return err
@@ -42,20 +43,30 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 
 	// Parse explicit --modules early so invalid names fail before any network/prompt work.
 	explicitModules := strings.TrimSpace(*modulesFlag) != ""
-	var presetModules []string
-	if explicitModules {
-		seen := map[string]bool{}
-		for _, part := range strings.Split(*modulesFlag, ",") {
-			m := strings.TrimSpace(strings.ToLower(part))
-			if m == "" || seen[m] {
-				continue
+	var modules []string
+	if !*skipWorkflows {
+		if explicitModules {
+			seen := map[string]bool{}
+			for _, part := range strings.Split(*modulesFlag, ",") {
+				m := strings.TrimSpace(strings.ToLower(part))
+				if m == "" || seen[m] {
+					continue
+				}
+				switch m {
+				case "review", "steward", "dependabot":
+					seen[m] = true
+					modules = append(modules, m)
+				default:
+					return fmt.Errorf("unknown module %q in --modules (available: review, steward, dependabot)", m)
+				}
 			}
-			switch m {
-			case "review", "steward", "dependabot":
-				seen[m] = true
-				presetModules = append(presetModules, m)
-			default:
-				return fmt.Errorf("unknown module %q in --modules (available: review, steward, dependabot)", m)
+		} else {
+			modules = append(modules, "review")
+			if !*noSteward {
+				modules = append(modules, "steward")
+			}
+			if !*noDependabot {
+				modules = append(modules, "dependabot")
 			}
 		}
 	}
@@ -71,79 +82,66 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 	}
 
-	reader := bufio.NewReader(a.In)
-	confirm := func(prompt string, defaultYes bool) bool {
+	prompter := term.NewPrompter(a.In, a.Out)
+	confirm := func(question string, defaultYes bool) (bool, error) {
 		if *yes {
-			return defaultYes
+			return defaultYes, nil
 		}
-		hint := "[y/N]"
-		if defaultYes {
-			hint = "[Y/n]"
-		}
-		fmt.Fprintf(a.Out, "%s %s ", prompt, hint)
-		line, err := reader.ReadString('\n')
-		if err != nil && line == "" {
-			return false
-		}
-		ans := strings.TrimSpace(strings.ToLower(line))
-		if ans == "" {
-			return defaultYes
-		}
-		return ans == "y" || ans == "yes"
+		return prompter.Confirm(ctx, question, defaultYes)
 	}
 
 	st := term.ForWriter(a.Out)
-	fmt.Fprintf(a.Out, "%s\n\n", st.Bold("=== Onboarding "+repo+" to gaffer ==="))
-
-	// Gather lightweight repo metadata upfront so later steps avoid redundant or impossible prompts.
 	repoInfo, repoInfoErr := client.Repo(ctx, repo)
 	isPublic := repoInfoErr == nil && !repoInfo.Private
 
-	// Step 1: Module selection (deferred PR creation until after runner & credentials are ready
-	// so the onboarding PR's very first Review run has the runner, App identity, and logins).
-	var modules []string
-	hasReview := false
-	hasSteward := false
-	hasDependabot := false
-	if !*skipWorkflows {
-		if explicitModules {
-			modules = presetModules
-		} else {
-			if !*yes {
-				fmt.Fprintf(a.Out, "%s\n", st.Bold("1. Modules to enable"))
-			}
-			if confirm("   Adversarial PR review?", true) {
-				modules = append(modules, "review")
-			}
-			if !*noSteward && confirm("   Weekly architecture steward?", true) {
-				modules = append(modules, "steward")
-			}
-			if !*noDependabot && confirm("   Dependabot grouped updates & auto-merge?", true) {
-				modules = append(modules, "dependabot")
-			}
-			fmt.Fprintln(a.Out)
-		}
+	visTag := "private"
+	if isPublic {
+		visTag = "public"
+	}
+	fmt.Fprintf(a.Out, "\n%s %s %s\n", st.Cyan("◆"), st.Bold("gaffer onboard · "+repo), st.Dim("("+visTag+")"))
+
+	hasModule := func(name string) bool {
 		for _, m := range modules {
-			switch m {
-			case "review":
-				hasReview = true
-			case "steward":
-				hasSteward = true
-			case "dependabot":
-				hasDependabot = true
+			if m == name {
+				return true
 			}
 		}
+		return false
+	}
+	hasReview := hasModule("review")
+	hasSteward := hasModule("steward")
+	hasDependabot := hasModule("dependabot")
+
+	// Detect already-adopted gaffer workflows (even under --skip-workflows when --dir
+	// matches repo, so F6 still offers Dependabot merge App credentials when needed)
+	// and any existing custom Dependabot auto-merge workflow.
+	adopted := map[string]string{}
+	dirMatchesRepo := false
+	if dirRepo, dErr := client.DetectRepoFromGit(ctx, *dir); dErr == nil && strings.EqualFold(dirRepo, repo) {
+		dirMatchesRepo = true
+	}
+	if !*skipWorkflows || dirMatchesRepo {
+		adopted = DetectGafferWorkflows(*dir)
+	}
+	var customDepWF *CustomDependabotWorkflow
+	if !*skipWorkflows && hasDependabot && adopted["dependabot-merge"] == "" {
+		customDepWF = DetectCustomDependabotMergeWorkflow(*dir)
 	}
 
-	// Step 2: Self-hosted macOS LaunchDaemon runner (private repos) or GitHub-hosted backend defaults (public repos).
-	runnerAvailable := false
-	runnerAdded := false // Add also points REVIEW_RUNNER at the new runner
+	if len(modules) > 0 {
+		fmt.Fprintf(a.Out, "  %s %s\n", st.Dim("Modules:"), strings.Join(modules, ", "))
+	}
+	fmt.Fprintln(a.Out)
+
+	// -------------------------------------------------------------------------
+	// Phase 1: Automatic defaults (zero prompts — idempotent, reversible)
+	// -------------------------------------------------------------------------
+	fmt.Fprintf(a.Out, "%s %s\n", st.Cyan("▸"), st.Bold("Defaults & local setup"))
+
 	if isPublic {
 		if !*skipRunner {
-			fmt.Fprintf(a.Out, "%s 2. Public repository: skipping self-hosted runner (use GitHub-hosted Claude Actions instead).\n", st.Yellow("!"))
+			fmt.Fprintf(a.Out, "  %s Public repository: skipping self-hosted runner (using GitHub-hosted Claude Actions).\n", st.Cyan("•"))
 		}
-		// Ensure public repos default to Claude on GitHub-hosted runners before opening the onboarding PR,
-		// so Prepare, review-retry, and steward do not queue on a nonexistent self-hosted Mac runner.
 		type publicVar struct {
 			name string
 			val  string
@@ -160,10 +158,10 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 		vars, vErr := client.Variables(ctx, repo)
 		if vErr != nil {
-			fmt.Fprintf(a.Out, "%s Could not inspect repository variables on %s (%v); set public-repo defaults manually before merging:\n",
+			fmt.Fprintf(a.Out, "  %s Could not inspect repository variables on %s (%v); set public-repo defaults manually before merging:\n",
 				st.Yellow("!"), repo, vErr)
 			for _, v := range wantVars {
-				fmt.Fprintf(a.Out, "   %s\n", varCmd(v))
+				fmt.Fprintf(a.Out, "     %s\n", st.Cyan(varCmd(v)))
 			}
 		} else {
 			for _, v := range wantVars {
@@ -171,24 +169,170 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 					continue
 				}
 				if *dryRun {
-					fmt.Fprintf(a.Out, "%s Would set %s=%s on %s\n", st.Dim("[dry-run]"), v.name, v.val, repo)
+					fmt.Fprintf(a.Out, "  %s Would set %s=%s on %s\n", st.Dim("[dry-run]"), v.name, v.val, repo)
 					continue
 				}
 				if err := client.SetVariable(ctx, repo, v.name, v.val); err != nil {
-					fmt.Fprintf(a.Out, "%s Could not set %s=%s on %s (%v); run: %s\n",
-						st.Yellow("!"), v.name, v.val, repo, err, varCmd(v))
+					fmt.Fprintf(a.Out, "  %s Could not set %s=%s on %s (%v); run: %s\n",
+						st.Yellow("!"), v.name, v.val, repo, err, st.Cyan(varCmd(v)))
 					continue
 				}
-				fmt.Fprintf(a.Out, "%s Set %s=%s on %s\n", st.Green("✓"), v.name, v.val, repo)
+				fmt.Fprintf(a.Out, "  %s Set %s=%s on %s\n", st.Green("✓"), v.name, v.val, repo)
 			}
 		}
-		fmt.Fprintln(a.Out)
-	} else if !*skipRunner {
+	}
+
+	// Auto-install missing TUI status plugins (zero-risk, idempotent; preserves legacy Claude plugin without re-prompting).
+	if !*noPlugins {
+		rep, repErr := plugins.Status(plugins.Options{HomeDir: a.HomeDir, Exec: a.Exec})
+		needsClaude := repErr != nil || (rep.ClaudeDetected && !rep.ClaudeInstalled && !rep.ClaudeLegacyKept)
+		agyHooksWithCustom := rep.AgyHookInstalled && rep.AgyCustomStatusLine
+		needsAgy := repErr != nil || (rep.AgyDetected && !rep.AgyInstalled && !agyHooksWithCustom)
+		if repErr == nil && !needsClaude && !needsAgy && (rep.ClaudeDetected || rep.AgyDetected) {
+			if agyHooksWithCustom && !rep.AgyCustomStatusLineEnabled {
+				fmt.Fprintf(a.Out, "  %s Antigravity hooks installed (custom statusLine in ~/.gemini/antigravity-cli/settings.json is disabled)\n", st.Yellow("!"))
+			} else if rep.ClaudeLegacyKept {
+				fmt.Fprintf(a.Out, "  %s TUI runner status plugins ready %s\n", st.Green("✓"), st.Dim("(keeping legacy Claude plugin)"))
+			} else {
+				fmt.Fprintf(a.Out, "  %s TUI runner status plugins already installed\n", st.Green("✓"))
+			}
+		} else if repErr != nil || rep.ClaudeDetected || rep.AgyDetected {
+			if err := plugins.Install(plugins.Options{
+				HomeDir:   a.HomeDir,
+				Automatic: true,
+				DryRun:    *dryRun,
+				Out:       a.Out,
+				Exec:      a.Exec,
+			}); err != nil {
+				fmt.Fprintf(a.Out, "  %s Status plugins skipped: %v\n", st.Yellow("!"), err)
+			}
+		}
+	}
+
+	// Report any already-adopted gaffer workflows upfront.
+	for _, key := range []string{"review", "review-retry", "steward", "dependabot-merge"} {
+		if rel, ok := adopted[key]; ok {
+			fmt.Fprintf(a.Out, "  %s Adopted existing gaffer %s workflow (%s)\n", st.Green("✓"), key, st.Dim(rel))
+		}
+	}
+	fmt.Fprintln(a.Out)
+
+	// -------------------------------------------------------------------------
+	// Phase 2: Decisions & interactive setup (only when input / sudo / browser needed)
+	// -------------------------------------------------------------------------
+	var removeFiles []string
+	useGafferDependabotMerge := hasDependabot
+	keptCustomDependabot := false
+
+	if customDepWF != nil {
+		fmt.Fprintf(a.Out, "%s %s\n", st.Cyan("▸"), st.Bold("Existing Dependabot auto-merge workflow"))
+		if !customDepWF.SingleJob {
+			// F2: multi-job workflow (e.g. ci.yml with an embedded auto-merge job) must
+			// never be deleted whole; keep the file intact and tell the user which job to remove.
+			fmt.Fprintf(a.Out, "  %s Found embedded Dependabot auto-merge job (%s) inside multi-job workflow %s.\n",
+				st.Yellow("!"), strings.Join(customDepWF.MergeJobs, ", "), st.Bold(customDepWF.RelPath))
+			fmt.Fprintf(a.Out, "  %s Keeping %s intact; remove the %s job by hand if you switch to gaffer's dependabot-merge.yml.\n",
+				st.Cyan("•"), customDepWF.RelPath, strings.Join(customDepWF.MergeJobs, ", "))
+			if *dryRun {
+				fmt.Fprintf(a.Out, "  %s Would ask whether to also add gaffer's dependabot-merge.yml (keeping %s intact)\n\n",
+					st.Dim("[dry-run]"), customDepWF.RelPath)
+			} else if *yes {
+				useGafferDependabotMerge = false
+				keptCustomDependabot = true
+				modules = removeModule(modules, "dependabot")
+				hasDependabot = false
+				fmt.Fprintf(a.Out, "  %s Skipped gaffer dependabot-merge.yml to avoid running two auto-merge jobs %s\n\n",
+					st.Cyan("•"), st.Dim("(run interactively to enable alongside manual cleanup)"))
+			} else {
+				addGaffer, cErr := confirm("Also add gaffer's review-gated dependabot-merge.yml (remember to remove the "+strings.Join(customDepWF.MergeJobs, ", ")+" job from "+customDepWF.RelPath+")?", false)
+				if cErr != nil {
+					return cErr
+				}
+				if !addGaffer {
+					useGafferDependabotMerge = false
+					keptCustomDependabot = true
+					modules = removeModule(modules, "dependabot")
+					hasDependabot = false
+					fmt.Fprintf(a.Out, "  %s Keeping existing %s job (no Dependabot merge App needed)\n\n",
+						st.Green("✓"), strings.Join(customDepWF.MergeJobs, ", "))
+				} else {
+					fmt.Fprintf(a.Out, "  %s Will add .github/workflows/dependabot-merge.yml (leaving %s intact)\n\n",
+						st.Green("✓"), customDepWF.RelPath)
+				}
+			}
+		} else {
+			fmt.Fprintf(a.Out, "  %s Found %s", st.Yellow("!"), st.Bold(customDepWF.RelPath))
+			if customDepWF.WorkflowName != "" {
+				fmt.Fprintf(a.Out, " %s", st.Dim("("+customDepWF.WorkflowName+")"))
+			}
+			fmt.Fprintln(a.Out)
+
+			if *dryRun {
+				fmt.Fprintf(a.Out, "  %s Would ask whether to replace %s with gaffer's review-gated workflow ([R]eplace / [k]eep / [d] Compare with AI)\n\n",
+					st.Dim("[dry-run]"), customDepWF.RelPath)
+			} else if *yes {
+				// Unattended --yes never deletes a repo's custom workflow silently.
+				useGafferDependabotMerge = false
+				keptCustomDependabot = true
+				modules = removeModule(modules, "dependabot")
+				hasDependabot = false
+				fmt.Fprintf(a.Out, "  %s Kept existing %s %s\n\n",
+					st.Cyan("•"), customDepWF.RelPath, st.Dim("(run interactively to compare or replace with gaffer)"))
+			} else {
+				gafferDepYAML, _ := templates.Render("dependabot-merge.yml.tmpl", templates.DependabotWorkflowData{
+					Ref:           *ref,
+					WorkflowsList: FormatYAMLStringList(DetectWorkflowNames(*dir)),
+				})
+				compared := false
+				for {
+					opts := []term.ChoiceOption{
+						{Key: 'r', Label: "Replace with gaffer", Default: true},
+						{Key: 'k', Label: "Keep current"},
+					}
+					if !compared {
+						opts = append(opts, term.ChoiceOption{Key: 'd', Label: "Compare with AI"})
+					}
+					choice, cErr := prompter.Choose(ctx, "Switch to gaffer's review-gated Dependabot auto-merge?", opts)
+					if cErr != nil {
+						if cErr == io.EOF {
+							choice = 'k'
+						} else {
+							return cErr
+						}
+					}
+					if choice == 'd' {
+						ExplainDependabotReplacement(ctx, a.Exec, *customDepWF, gafferDepYAML, a.Out)
+						compared = true
+						continue
+					}
+					if choice == 'r' {
+						removeFiles = append(removeFiles, customDepWF.RelPath)
+						fmt.Fprintf(a.Out, "  %s Will replace %s with .github/workflows/dependabot-merge.yml in the onboarding PR\n\n",
+							st.Green("✓"), customDepWF.RelPath)
+					} else {
+						useGafferDependabotMerge = false
+						keptCustomDependabot = true
+						modules = removeModule(modules, "dependabot")
+						hasDependabot = false
+						fmt.Fprintf(a.Out, "  %s Keeping %s (no Dependabot merge App needed)\n", st.Green("✓"), customDepWF.RelPath)
+						if customDepWF.UsesAutoMerge {
+							fmt.Fprintf(a.Out, "  %s %s\n", st.Dim("Tip:"), st.Dim("Add 'review' to your branch ruleset's required checks so GitHub auto-merge waits for gaffer review."))
+						}
+						fmt.Fprintln(a.Out)
+					}
+					break
+				}
+			}
+		}
+	}
+
+	// Self-hosted macOS LaunchDaemon runner (private repos only).
+	runnerAvailable := false
+	runnerAdded := false
+	if !isPublic && !*skipRunner {
 		alreadyOnline := false
 		var existingNames []string
 		if runners, rErr := client.Runners(ctx, repo); rErr == nil {
-			// F3: only consider a runner ready for reviews if it matches REVIEW_RUNNER (when set)
-			// or the default macOS ARM64 review labels (when unset).
 			wantSpec := `["self-hosted","macOS","ARM64"]`
 			if vars, vErr := client.Variables(ctx, repo); vErr == nil {
 				if v := strings.TrimSpace(vars["REVIEW_RUNNER"]); v != "" {
@@ -206,134 +350,118 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 		if alreadyOnline {
 			runnerAvailable = true
-			fmt.Fprintf(a.Out, "%s 2. Self-hosted review runner already online on %s (%s)\n\n",
+			fmt.Fprintf(a.Out, "  %s Self-hosted review runner already online on %s (%s)\n\n",
 				st.Green("✓"), repo, strings.Join(existingNames, ", "))
-		} else if confirm("2. Register headless macOS LaunchDaemon runner under "+*ciUser+"?", true) {
-			mgr := a.newManager()
-			if err := mgr.Add(ctx, macos.AddOptions{
-				Repo:            repo,
-				CIUser:          *ciUser,
-				NoPruneSchedule: *noPruneSchedule,
-				DryRun:          *dryRun,
-				Out:             a.Out,
-			}); err != nil {
-				return err
+		} else {
+			ok, cErr := confirm("Register headless macOS LaunchDaemon runner under "+*ciUser+" (uses sudo)?", true)
+			if cErr != nil {
+				return cErr
 			}
-			runnerAvailable = true
-			runnerAdded = true
-			fmt.Fprintln(a.Out)
+			if ok {
+				mgr := a.newManager()
+				if err := mgr.Add(ctx, macos.AddOptions{
+					Repo:            repo,
+					CIUser:          *ciUser,
+					NoPruneSchedule: *noPruneSchedule,
+					DryRun:          *dryRun,
+					Out:             a.Out,
+				}); err != nil {
+					return err
+				}
+				runnerAvailable = true
+				runnerAdded = true
+				fmt.Fprintln(a.Out)
+			}
 		}
 	}
 
-	// Step 3: Zero-token TUI status plugins (only prompt if a detected client is still missing its plugin).
-	if !*noPlugins {
-		rep, repErr := plugins.Status(plugins.Options{HomeDir: a.HomeDir, Exec: a.Exec})
-		needsClaude := repErr != nil || (rep.ClaudeDetected && !rep.ClaudeInstalled)
-		agyHooksWithCustom := rep.AgyHookInstalled && rep.AgyCustomStatusLine
-		needsAgy := repErr != nil || (rep.AgyDetected && !rep.AgyInstalled && !agyHooksWithCustom)
-		if repErr == nil && !needsClaude && !needsAgy && (rep.ClaudeDetected || rep.AgyDetected) {
-			if agyHooksWithCustom && !rep.AgyCustomStatusLineEnabled {
-				fmt.Fprintf(a.Out, "%s 3. Antigravity hooks installed (custom statusLine in ~/.gemini/antigravity-cli/settings.json is disabled)\n\n", st.Yellow("!"))
-			} else {
-				fmt.Fprintf(a.Out, "%s 3. TUI runner status plugins already installed\n\n", st.Green("✓"))
-			}
-		} else if confirm("3. Install zero-token runner status plugins (Claude Code / Antigravity)?", true) {
-			if err := plugins.Install(plugins.Options{
-				HomeDir:   a.HomeDir,
-				Automatic: true,
-				DryRun:    *dryRun,
-				Out:       a.Out,
-				Exec:      a.Exec,
-			}); err != nil {
-				fmt.Fprintf(a.Out, "%s Status plugins skipped: %v\n", st.Yellow("!"), err)
-			}
-			fmt.Fprintln(a.Out)
-		}
-	}
-
-	// Step 4: Repository credentials (review App, per-repo Dependabot merge App, optional Claude OAuth token).
+	// Repository credentials (review App, per-repo Dependabot merge App, reviewer logins / Claude token).
 	if secrets, err := client.SecretNames(ctx, repo); err == nil {
+		fmt.Fprintf(a.Out, "%s %s\n", st.Cyan("▸"), st.Bold("Credentials & logins"))
 		depSecrets, depSecErr := client.DependabotSecretNames(ctx, repo)
-		wantDependabotSecrets := hasDependabot || repoHasDependabot(ctx, client, *dir, repo)
+		repoHasDepConfig := hasDependabot || keptCustomDependabot || repoHasDependabot(ctx, client, *dir, repo)
+		needDependabotMergeCreds := useGafferDependabotMerge || adopted["dependabot-merge"] != ""
 
-		// 4a. Saved per-account gaffer[bot] review App (zero browser clicks).
+		// 1. Per-account gaffer[bot] review App: auto-apply when saved in Keychain (0 browser clicks).
 		if owner, _, oErr := gh.ValidateRepo(repo); oErr == nil {
 			hasActionsApp := secrets[gafferAppIDSecretName] && secrets[gafferAppKeySecretName]
 			hasDepApp := depSecErr == nil && depSecrets[gafferAppIDSecretName] && depSecrets[gafferAppKeySecretName]
-			if hasActionsApp && (!wantDependabotSecrets || hasDepApp) {
-				fmt.Fprintf(a.Out, "%s 4a. Review App (gaffer[bot]) already configured on %s\n\n", st.Green("✓"), repo)
+			if hasActionsApp && (!repoHasDepConfig || hasDepApp) {
+				fmt.Fprintf(a.Out, "  %s Review App (gaffer[bot]) already configured on %s\n", st.Green("✓"), repo)
 			} else {
 				store := ghapp.DefaultStore(a.Exec, a.HomeDir)
 				creds, ok, lErr := store.Load(ctx, owner)
 				if lErr != nil {
-					fmt.Fprintf(a.Out, "%s Could not load saved review App from %s: %v\n\n", st.Yellow("!"), store.Description(), lErr)
+					fmt.Fprintf(a.Out, "  %s Could not load saved review App from %s: %v\n", st.Yellow("!"), store.Description(), lErr)
 				} else if ok {
 					scopeNote := ""
-					if wantDependabotSecrets {
+					if repoHasDepConfig {
 						scopeNote = " (Actions + Dependabot)"
 					}
-					if confirm("4a. Apply saved review App "+creds.BotLogin()+" to "+repo+scopeNote+"?", true) {
-						if *dryRun {
-							fmt.Fprintf(a.Out, "%s Would configure saved review App %s on %s%s\n\n", st.Dim("[dry-run]"), creds.BotLogin(), repo, scopeNote)
+					if *dryRun {
+						fmt.Fprintf(a.Out, "  %s Would apply saved review App %s to %s%s\n", st.Dim("[dry-run]"), creds.BotLogin(), repo, scopeNote)
+					} else {
+						if err := applyReviewAppToRepo(ctx, client, repo, creds); err != nil {
+							fmt.Fprintf(a.Out, "  %s Could not apply saved review App %s to %s: %v\n", st.Yellow("!"), creds.BotLogin(), repo, err)
 						} else {
-							if err := applyReviewAppToRepo(ctx, client, repo, creds); err != nil {
-								fmt.Fprintf(a.Out, "%s Could not apply saved review App %s to %s: %v\n\n", st.Yellow("!"), creds.BotLogin(), repo, err)
-							} else {
-								mirrored := false
-								if wantDependabotSecrets {
-									if mErr := mirrorReviewAppToDependabot(ctx, client, repo, creds); mErr != nil {
-										fmt.Fprintf(a.Out, "%s Could not mirror %s to Dependabot secrets on %s: %v\n", st.Yellow("!"), creds.BotLogin(), repo, mErr)
-									} else {
-										mirrored = true
-									}
+							mirrored := false
+							if repoHasDepConfig {
+								if mErr := mirrorReviewAppToDependabot(ctx, client, repo, creds); mErr != nil {
+									fmt.Fprintf(a.Out, "  %s Could not mirror %s to Dependabot secrets on %s: %v\n", st.Yellow("!"), creds.BotLogin(), repo, mErr)
+								} else {
+									mirrored = true
 								}
-								suffix := ""
-								if mirrored {
-									suffix = "; Actions + Dependabot"
-								}
-								fmt.Fprintf(a.Out, "%s Applied saved review App %s to %s (%s, %s, %s%s)\n",
-									st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName, suffix)
-								if creds.Slug != "" {
-									fmt.Fprintf(a.Out, "   %s If %s is not installed on 'All repositories', add %s at: %s\n",
-										st.Dim("Note:"), creds.BotLogin(), repo, ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug))
-								}
-								fmt.Fprintln(a.Out)
+							}
+							suffix := ""
+							if mirrored {
+								suffix = "; Actions + Dependabot"
+							}
+							fmt.Fprintf(a.Out, "  %s Applied saved review App %s to %s (%s, %s, %s%s)\n",
+								st.Green("✓"), creds.BotLogin(), repo, gafferAppIDSecretName, gafferAppKeySecretName, gafferBotLoginVarName, suffix)
+							if creds.Slug != "" {
+								fmt.Fprintf(a.Out, "     %s If %s is not installed on 'All repositories', add %s at: %s\n",
+									st.Dim("Note:"), creds.BotLogin(), repo, st.Cyan(ghapp.InstallURL(ghapp.DefaultGitHubHost, creds.Slug)))
 							}
 						}
 					}
+				} else if !hasActionsApp {
+					fmt.Fprintf(a.Out, "  %s %s\n", st.Dim("•"),
+						st.Dim("Optional: give reviews a dedicated gaffer[bot] identity (once per account) with `"+st.Cyan("gaffer auth app "+repo)+"`"))
 				}
 			}
 		}
 
-		// 4b. Per-repo Dependabot auto-merge App (only when Dependabot is enabled or configured).
-		if wantDependabotSecrets {
+		// 2. Per-repo Dependabot auto-merge App (only when using gaffer's dependabot-merge).
+		if needDependabotMergeCreds {
 			hasMergeCreds := hasDependabotMergeApp(secrets) ||
 				(secrets[dependabotMergeSecretName] && depSecErr == nil && depSecrets[dependabotMergeSecretName])
 			if hasMergeCreds {
-				fmt.Fprintf(a.Out, "%s 4b. Dependabot auto-merge credentials already configured on %s\n\n", st.Green("✓"), repo)
+				fmt.Fprintf(a.Out, "  %s Dependabot auto-merge credentials already configured on %s\n", st.Green("✓"), repo)
 			} else if *yes && !*dryRun {
-				// F1: --yes is unattended; never block waiting for a browser click.
-				fmt.Fprintf(a.Out, "%s 4b. Dependabot auto-merge credentials not configured yet — run interactively: gaffer auth dependabot %s\n\n",
-					st.Yellow("!"), repo)
-			} else if confirm("4b. Configure 1-click per-repo Dependabot merge App for "+repo+" now?", true) {
-				depArgs := []string{"--dir", *dir}
-				if *dryRun {
-					depArgs = append(depArgs, "--dry-run")
+				fmt.Fprintf(a.Out, "  %s Dependabot auto-merge credentials not configured yet — run interactively: %s\n",
+					st.Yellow("!"), st.Cyan("gaffer auth dependabot "+repo))
+			} else if *dryRun {
+				depArgs := []string{"--dir", *dir, "--dry-run", repo}
+				_ = a.runAuthDependabot(ctx, depArgs)
+			} else {
+				ok, cErr := confirm("Set up 1-click per-repo Dependabot merge App in your browser now?", true)
+				if cErr != nil {
+					return cErr
 				}
-				depArgs = append(depArgs, repo)
-				if err := a.runAuthDependabot(ctx, depArgs); err != nil {
-					if ctx.Err() != nil {
-						return err
+				if ok {
+					depArgs := []string{"--dir", *dir, repo}
+					if err := a.runAuthDependabot(ctx, depArgs); err != nil {
+						if ctx.Err() != nil {
+							return err
+						}
+						fmt.Fprintf(a.Out, "  %s Dependabot merge App setup did not complete (%v). Re-run later: %s\n",
+							st.Yellow("!"), err, st.Cyan("gaffer auth dependabot "+repo))
 					}
-					fmt.Fprintf(a.Out, "%s Dependabot merge App setup did not complete (%v). Re-run later: gaffer auth dependabot %s\n",
-						st.Yellow("!"), err, repo)
 				}
-				fmt.Fprintln(a.Out)
 			}
 		}
 
-		// 4c. Reviewer logins: files on the Mac for reviewers that run there. Claude can also run
-		// on a GitHub-hosted runner, which can only sign in with CLAUDE_CODE_OAUTH_TOKEN.
+		// 3. Reviewer logins (private Mac runner) or CLAUDE_CODE_OAUTH_TOKEN (public / hosted Claude).
 		claudeOnMac := false
 		if runnerAvailable && !isPublic {
 			vars, _ := client.Variables(ctx, repo)
@@ -346,44 +474,50 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			// Signed in from the Mac; no repository secret needed.
 		} else if !secrets[claudeOAuthSecretName] {
 			tokenCmd := "gaffer auth claude " + repo
-			fmt.Fprintf(a.Out, "%s 4c. %s is not set on %s.\n", st.Yellow("!"), claudeOAuthSecretName, repo)
-			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Claude reviews on GitHub-hosted runners sign in to your Claude subscription with this token."))
 			if *dryRun {
-				fmt.Fprintf(a.Out, "%s Would offer to run: %s\n", st.Dim("[dry-run]"), tokenCmd)
+				fmt.Fprintf(a.Out, "  %s Would offer to store %s: %s\n", st.Dim("[dry-run]"), claudeOAuthSecretName, st.Cyan(tokenCmd))
 			} else if *yes {
-				// --yes is unattended; never block waiting for a browser login.
-				fmt.Fprintf(a.Out, "   Run interactively: %s\n", tokenCmd)
-			} else if confirm("   Create a Claude token in your browser and store it on "+repo+" now?", true) {
-				claudeArgs := []string{"--dir", *dir}
-				if wantDependabotSecrets {
-					claudeArgs = append(claudeArgs, "--dependabot")
+				fmt.Fprintf(a.Out, "  %s %s is not set — run interactively: %s\n", st.Yellow("!"), claudeOAuthSecretName, st.Cyan(tokenCmd))
+			} else {
+				ok, cErr := confirm("Create "+claudeOAuthSecretName+" in your browser and store it on "+repo+" now?", true)
+				if cErr != nil {
+					return cErr
 				}
-				claudeArgs = append(claudeArgs, repo)
-				if err := a.runAuthClaude(ctx, claudeArgs); err != nil {
-					if ctx.Err() != nil {
-						return err
+				if ok {
+					claudeArgs := []string{"--dir", *dir}
+					if repoHasDepConfig {
+						claudeArgs = append(claudeArgs, "--dependabot")
 					}
-					fmt.Fprintf(a.Out, "%s Claude token setup did not complete (%v). Re-run later: %s\n", st.Yellow("!"), err, tokenCmd)
+					claudeArgs = append(claudeArgs, repo)
+					if err := a.runAuthClaude(ctx, claudeArgs); err != nil {
+						if ctx.Err() != nil {
+							return err
+						}
+						fmt.Fprintf(a.Out, "  %s Claude token setup did not complete (%v). Re-run later: %s\n",
+							st.Yellow("!"), err, st.Cyan(tokenCmd))
+					}
 				}
 			}
-			fmt.Fprintln(a.Out)
-		} else if wantDependabotSecrets && depSecErr == nil && !depSecrets[claudeOAuthSecretName] {
-			// F4: warn when Actions has the token but Dependabot secrets does not.
-			fmt.Fprintf(a.Out, "%s 4c. %s is set for Actions only; mirror it so Dependabot PRs get Claude reviews: gaffer auth claude --dependabot %s\n\n",
-				st.Yellow("!"), claudeOAuthSecretName, repo)
+		} else if repoHasDepConfig && depSecErr == nil && !depSecrets[claudeOAuthSecretName] {
+			fmt.Fprintf(a.Out, "  %s %s is set for Actions only; mirror it so Dependabot PRs get Claude reviews: %s\n",
+				st.Yellow("!"), claudeOAuthSecretName, st.Cyan("gaffer auth claude --dependabot "+repo))
 		} else {
-			fmt.Fprintf(a.Out, "%s 4c. %s is already configured on %s.\n\n", st.Green("✓"), claudeOAuthSecretName, repo)
+			fmt.Fprintf(a.Out, "  %s %s already configured on %s\n", st.Green("✓"), claudeOAuthSecretName, repo)
 		}
+		fmt.Fprintln(a.Out)
 	}
 
-	// Step 5: Single-PR workflow scaffolding (runs after runner, variables, credentials, and logins
-	// are ready so the onboarding PR's first Review run succeeds without missing runners or tokens).
-	if !*skipWorkflows && len(modules) > 0 {
+	// -------------------------------------------------------------------------
+	// Phase 3: Single-PR workflow scaffolding (automatic, zero redundant prompt)
+	// -------------------------------------------------------------------------
+	if !*skipWorkflows && (len(modules) > 0 || len(removeFiles) > 0) {
+		fmt.Fprintf(a.Out, "%s %s\n", st.Cyan("▸"), st.Bold("Workflows & pull request"))
 		modLabel := strings.Join(modules, ", ")
 		enableOpts := EnableOptions{
 			Dir:          *dir,
 			Ref:          *ref,
 			Modules:      modules,
+			RemoveFiles:  removeFiles,
 			WithRetry:    true,
 			WithConfig:   *withConfig,
 			WithAgentsMD: true,
@@ -392,38 +526,30 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		repoRoot, prRepo, canPR := a.detectPRTarget(ctx, client, *dir)
 		usePR := !*localOnly && canPR && strings.EqualFold(prRepo, repo)
 
-		// Only ask for a separate scaffold confirmation when --modules skipped interactive selection above.
-		proceed := !explicitModules
-		if explicitModules {
-			if usePR {
-				proceed = confirm("5. Open PR scaffolding "+modLabel+" on "+repo+" (leaves working tree clean)?", true)
-			} else {
-				proceed = confirm("5. Scaffold "+modLabel+" in "+*dir+"?", true)
-			}
-		}
-
-		if proceed {
-			if usePR {
-				if *dryRun {
-					if err := a.Enable(enableOpts); err != nil {
-						return err
-					}
-					fmt.Fprintf(a.Out, "%s Would open a single GitHub PR (%s) on %s from a clean temporary worktree\n",
-						st.Dim("[dry-run]"), modLabel, repo)
-					if hasDependabot {
-						a.ensureDependabotLabels(ctx, client, *dir, repo, true, true)
-					}
-				} else if err := a.enableViaPR(ctx, client, repoRoot, repo, enableOpts, hasDependabot); err != nil {
-					return err
-				}
-			} else {
+		if usePR {
+			if *dryRun {
 				if err := a.Enable(enableOpts); err != nil {
 					return err
 				}
-				if hasDependabot {
-					a.ensureDependabotLabels(ctx, client, *dir, repo, true, *dryRun)
+				fmt.Fprintf(a.Out, "  %s Would open a single GitHub PR (%s) on %s from a clean temporary worktree\n",
+					st.Dim("[dry-run]"), modLabel, repo)
+				if hasDependabot || keptCustomDependabot {
+					a.ensureDependabotLabels(ctx, client, *dir, repo, hasDependabot, true)
 				}
+			} else if err := a.enableViaPR(ctx, client, repoRoot, repo, enableOpts, hasDependabot); err != nil {
+				return err
 			}
+		} else {
+			if err := a.Enable(enableOpts); err != nil {
+				return err
+			}
+			if hasDependabot || keptCustomDependabot {
+				a.ensureDependabotLabels(ctx, client, *dir, repo, hasDependabot, *dryRun)
+			}
+		}
+		// Ensure Dependabot labels even if custom Dependabot workflow was kept (not passed to enableViaPR).
+		if keptCustomDependabot && usePR && !*dryRun {
+			a.ensureDependabotLabels(ctx, client, *dir, repo, false, false)
 		}
 		fmt.Fprintln(a.Out)
 	}
@@ -432,19 +558,27 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		return nil
 	}
 
-	fmt.Fprintf(a.Out, "%s\n", st.Bold("=== Running doctor check ==="))
+	fmt.Fprintf(a.Out, "%s %s\n", st.Cyan("▸"), st.Bold("Doctor check"))
 	return a.runDoctor(ctx, []string{"--dir", *dir, "--ci-user", *ciUser, repo})
 }
 
-// onboardRunnerLogins checks the reviewer logins used on this Mac and offers to set up missing ones.
-// Antigravity and Codex always run on a self-hosted runner; Claude only if claudeOnMac.
-// Only context cancellation is returned as an error; a failed login never aborts onboarding.
-func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, claudeOnMac, yes, dryRun bool, confirm func(string, bool) bool) error {
+func removeModule(modules []string, target string) []string {
+	var out []string
+	for _, m := range modules {
+		if m != target {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// onboardRunnerLogins checks the required reviewer logins used on this Mac and offers to set up
+// missing ones. Opt-in providers (such as Codex) are never prompted during onboard; a tip is shown.
+func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, claudeOnMac, yes, dryRun bool, confirm func(string, bool) (bool, error)) error {
 	st := term.ForWriter(a.Out)
-	fmt.Fprintf(a.Out, "%s\n", st.Bold("4c. Reviewer logins for "+ciUser+" (once per Mac, shared by all its runners)"))
-	defer fmt.Fprintln(a.Out)
 	if _, err := a.Exec.Output(ctx, "id", ciUser); err != nil {
-		fmt.Fprintf(a.Out, "%s User %q is not on this Mac. On the runner's Mac, run: gaffer auth agy (and gaffer auth claude, if Claude runs there)\n", st.Yellow("!"), ciUser)
+		fmt.Fprintf(a.Out, "  %s User %q is not on this Mac. On the runner's Mac, run: %s\n",
+			st.Yellow("!"), ciUser, st.Cyan("gaffer auth agy"))
 		return nil
 	}
 	mgr := a.newManager()
@@ -454,27 +588,30 @@ func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, claudeOnMa
 		}
 		present, known := mgr.LoginStatus(ctx, ciUser, l)
 		if present {
-			fmt.Fprintf(a.Out, "%s %s login found\n", st.Green("✓"), l.Label)
+			fmt.Fprintf(a.Out, "  %s %s login ready (%s)\n", st.Green("✓"), l.Label, ciUser)
 			continue
 		}
 		cmd := "gaffer auth " + l.Name
 		if ciUser != macos.DefaultCIUser {
 			cmd += " --ci-user " + ciUser
 		}
+		if l.OptIn {
+			fmt.Fprintf(a.Out, "  %s %s\n", st.Dim("•"), st.Dim("Optional "+l.Label+" reviewer not logged in (enable later with `"+cmd+"`)."))
+			continue
+		}
 		if yes || dryRun {
-			// Logins need a browser, so never start one unattended.
 			state := "not set up"
 			if !known {
 				state = "not checked (needs sudo)"
 			}
-			fmt.Fprintf(a.Out, "%s %s login %s. Run interactively: %s\n", st.Yellow("!"), l.Label, state, cmd)
+			fmt.Fprintf(a.Out, "  %s %s login %s — run interactively: %s\n", st.Yellow("!"), l.Label, state, st.Cyan(cmd))
 			continue
 		}
-		question := "   Log in to " + l.Label + " now?"
-		if l.OptIn {
-			question = "   Log in to " + l.Label + " now (only needed if you enable it as a reviewer)?"
+		ok, cErr := confirm("Log "+ciUser+" in to "+l.Label+" now?", true)
+		if cErr != nil {
+			return cErr
 		}
-		if !confirm(question, !l.OptIn) {
+		if !ok {
 			continue
 		}
 		if err := mgr.SetupLogin(ctx, l, macos.LoginOptions{
@@ -482,9 +619,9 @@ func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, claudeOnMa
 			Token: func() (string, error) { return a.claudeToken(ctx, false) },
 		}); err != nil {
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return err
 			}
-			fmt.Fprintf(a.Out, "%s %v. Re-run later: %s\n", st.Yellow("!"), err, cmd)
+			fmt.Fprintf(a.Out, "  %s %v. Re-run later: %s\n", st.Yellow("!"), err, st.Cyan(cmd))
 		}
 	}
 	return nil

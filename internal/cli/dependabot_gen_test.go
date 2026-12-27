@@ -76,10 +76,6 @@ func TestGenerateDependabotYMLDetectsEcosystemsAndDeduplicatesGradleSubmodules(t
 		"directory: /",
 		"package-ecosystem: npm",
 		"directory: /web",
-		"exclude-patterns:",
-		"- '@hey-api/openapi-ts'",
-		"- '@noble/post-quantum'",
-		"- pre-v1-ui",
 		"package-ecosystem: gradle",
 		"directory: /android",
 		"default-days: 5",
@@ -88,8 +84,8 @@ func TestGenerateDependabotYMLDetectsEcosystemsAndDeduplicatesGradleSubmodules(t
 			t.Errorf("generated dependabot.yml missing %q:\n%s", want, yml)
 		}
 	}
-	if strings.Contains(yml, "- zod") {
-		t.Errorf("1.x+ dependency zod must not be excluded from npm group:\n%s", yml)
+	if strings.Contains(yml, "exclude-patterns:") {
+		t.Errorf("0.x npm deps auto-merge by default and must not be excluded from npm group:\n%s", yml)
 	}
 	if strings.Contains(yml, "node_modules") {
 		t.Errorf("generated dependabot.yml must skip node_modules:\n%s", yml)

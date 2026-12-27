@@ -22,10 +22,13 @@ from __future__ import annotations
 
 import re
 
-VALID_SECTIONS = frozenset({"review", "steward", "linear"})
+VALID_SECTIONS = frozenset({"review", "steward", "linear", "dependabot"})
 VALID_REVIEW_LIST_KEYS = frozenset({"backends", "high_risk", "light"})
 VALID_REVIEW_SCALAR_KEYS = frozenset({"avatar"})
 VALID_REVIEW_KEYS = VALID_REVIEW_LIST_KEYS | VALID_REVIEW_SCALAR_KEYS
+VALID_DEPENDABOT_SCALAR_KEYS = frozenset({"zero_minor_auto_merge"})
+VALID_DEPENDABOT_KEYS = VALID_DEPENDABOT_SCALAR_KEYS
+VALID_BOOLEANS = frozenset({"true", "false"})
 VALID_BACKENDS = frozenset({"antigravity", "claude", "codex"})
 VALID_AVATARS = frozenset({
     "off",
@@ -132,6 +135,10 @@ def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
             raise ValueError(
                 f"line {line_no}: unknown key {key!r} under 'review' (valid: {', '.join(sorted(VALID_REVIEW_KEYS))})"
             )
+        if section == "dependabot" and key not in VALID_DEPENDABOT_KEYS:
+            raise ValueError(
+                f"line {line_no}: unknown key {key!r} under 'dependabot' (valid: {', '.join(sorted(VALID_DEPENDABOT_KEYS))})"
+            )
 
         if val.startswith("[") and not val.endswith("]"):
             raise ValueError(f"line {line_no}: multiline inline lists are not supported; use block list syntax (- item)")
@@ -139,11 +146,15 @@ def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
         if val == "":
             if section == "review" and key in VALID_REVIEW_SCALAR_KEYS:
                 raise ValueError(f"line {line_no}: 'review.{key}' must be a scalar string, not a list")
+            if section == "dependabot" and key in VALID_DEPENDABOT_SCALAR_KEYS:
+                raise ValueError(f"line {line_no}: 'dependabot.{key}' must be a boolean (true or false), not a list")
             data[section][key] = []
             current_list_key = key
         elif val.startswith("[") and val.endswith("]"):
             if section == "review" and key in VALID_REVIEW_SCALAR_KEYS:
                 raise ValueError(f"line {line_no}: 'review.{key}' must be a scalar string, not a list")
+            if section == "dependabot" and key in VALID_DEPENDABOT_SCALAR_KEYS:
+                raise ValueError(f"line {line_no}: 'dependabot.{key}' must be a boolean (true or false), not a list")
             items = _parse_inline_list(val, line_no)
             if section == "review" and key == "backends":
                 normalized = []
@@ -165,6 +176,12 @@ def parse_gaffer_yml(text: str) -> dict[str, dict[str, str | list[str]]]:
                 if scalar not in VALID_AVATARS:
                     raise ValueError(
                         f"line {line_no}: unknown review.avatar {scalar!r} (valid: {', '.join(sorted(VALID_AVATARS))})"
+                    )
+            if section == "dependabot" and key == "zero_minor_auto_merge":
+                scalar = scalar.lower()
+                if scalar not in VALID_BOOLEANS:
+                    raise ValueError(
+                        f"line {line_no}: invalid dependabot.zero_minor_auto_merge {scalar!r} (valid: true, false)"
                     )
             data[section][key] = scalar
             current_list_key = ""

@@ -38,6 +38,7 @@ type StatusReport struct {
 	DataDir                    string
 	ClaudeDetected             bool
 	ClaudeInstalled            bool
+	ClaudeLegacyKept           bool
 	AgyDetected                bool
 	AgyInstalled               bool
 	AgyHookInstalled           bool
@@ -350,6 +351,9 @@ func Status(opts Options) (StatusReport, error) {
 				}
 			}
 		}
+	}
+	if !rep.ClaudeInstalled && findLegacyClaudePlugin(claudeSettingsPath(home)) != "" {
+		rep.ClaudeLegacyKept = true
 	}
 	if target, err := os.Readlink(agyPluginPath(home)); err == nil {
 		if _, statErr := os.Stat(target); statErr == nil {
