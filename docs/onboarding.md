@@ -59,15 +59,13 @@ cd /path/to/your-repo
 gaffer onboard
 ```
 
-`gaffer onboard` walks through four steps with sensible defaults and zero duplicate
-prompts:
+`gaffer onboard` walks through five steps with sensible defaults and zero duplicate
+prompts — setting up the runner and credentials **before** opening the PR so the
+onboarding PR's very first review run already has the runner, App identity, and logins:
 
-1. **Modules & single PR:** Asks which modules to enable (`review`, `steward`,
-   `dependabot` — all default Yes), scaffolds them inside a clean temporary
-   `git worktree` off `origin/<default-branch>`, creates any missing GitHub labels
-   (such as `dependencies`), opens **one single PR**, and leaves your checkout untouched.
-   *(Pass `--local` to write files locally instead of opening a PR, or `--modules review`
-   to pick a subset.)*
+1. **Choose modules:** Asks which modules to enable (`review`, `steward`, `dependabot` —
+   all default Yes). *(Pass `--modules review` to pick a subset, or `--local` to write
+   files locally instead of opening a PR.)*
 2. **Headless Mac LaunchDaemon runner:** Registers `<repo>-ci` under `ci`, copies
    `.path` and `runsvc.sh`, installs `/Library/LaunchDaemons/gaffer.runner.<repo>.plist`,
    sets repo variable `REVIEW_RUNNER`, and installs the daily 04:30 disk prune daemon
@@ -76,14 +74,17 @@ prompts:
    plugins if not already installed. *(If Claude Code still uses pitchside's legacy
    `tools/ci-runner/mod`, switch explicitly with
    `gaffer plugins install --claude --replace-legacy`.)*
-4. **Credentials & health check:**
+4. **Credentials & logins:**
    - Applies your saved `gaffer[bot]` review App (and mirrors `GAFFER_APP_*` to
      Dependabot secrets automatically when Dependabot is selected).
    - Launches the 1-click **per-repo** Dependabot merge App (`Contents: write`,
      `Workflows: write`), pre-selecting only this single repository on GitHub's install
      page after a 6-second instruction countdown.
-   - Verifies per-Mac reviewer logins (`agy`, `claude`, `codex`) and finishes with
-     `gaffer doctor`.
+   - Verifies per-Mac reviewer logins (`agy`, `claude`, `codex`).
+5. **Single PR & health check:** Scaffolds the selected modules inside a clean temporary
+   `git worktree` off `origin/<default-branch>`, creates any missing GitHub labels
+   (such as `dependencies`), opens **one single PR**, leaves your checkout untouched, and
+   finishes with `gaffer doctor`.
 
 Merge the opened PR once its checks turn green, and your repository is live!
 
@@ -100,12 +101,10 @@ Merge the opened PR once its checks turn green, and your repository is live!
 For public repositories, `gaffer` runs Claude reviews on GitHub-hosted `ubuntu-latest`:
 
 ```bash
-# 1. Force Claude before opening the onboarding PR (otherwise Prepare reads main,
-#    finds no .github/gaffer.yml yet, and queues Antigravity on a nonexistent runner):
-gh variable set REVIEW_BACKEND --body claude --repo <owner>/<repo>
-
-# 2. Run guided onboarding (auto-detects public repo, skips self-hosted runner,
-#    opens the PR, and offers to store CLAUDE_CODE_OAUTH_TOKEN):
+# Guided onboarding auto-detects public repos, skips the self-hosted runner,
+# sets REVIEW_BACKEND=claude (plus REVIEW_RETRY_RUNNER="ubuntu-latest" for review
+# and STEWARD_BACKEND=claude for steward), offers to store CLAUDE_CODE_OAUTH_TOKEN,
+# and then opens the onboarding PR:
 cd /path/to/public-repo
 gaffer onboard
 ```
@@ -118,10 +117,6 @@ is merged onto your default branch):
 review:
   backends: [claude]
 ```
-
-And if you enable `review-retry.yml` on a public repo (which has no self-hosted runner),
-set `REVIEW_RETRY_RUNNER` to `"ubuntu-latest"` (or pass `with: runner: '"ubuntu-latest"'`
-in `review-retry.yml`).
 
 ---
 

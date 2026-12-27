@@ -99,8 +99,11 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	repoInfo, repoInfoErr := client.Repo(ctx, repo)
 	isPublic := repoInfoErr == nil && !repoInfo.Private
 
-	// Step 1: Module selection & single-PR workflow scaffolding.
+	// Step 1: Module selection (deferred PR creation until after runner & credentials are ready
+	// so the onboarding PR's very first Review run has the runner, App identity, and logins).
 	var modules []string
+	hasReview := false
+	hasSteward := false
 	hasDependabot := false
 	if !*skipWorkflows {
 		if explicitModules {
@@ -118,113 +121,107 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			if !*noDependabot && confirm("   Dependabot grouped updates & auto-merge?", true) {
 				modules = append(modules, "dependabot")
 			}
+			fmt.Fprintln(a.Out)
 		}
 		for _, m := range modules {
-			if m == "dependabot" {
+			switch m {
+			case "review":
+				hasReview = true
+			case "steward":
+				hasSteward = true
+			case "dependabot":
 				hasDependabot = true
-				break
 			}
-		}
-
-		if len(modules) > 0 {
-			modLabel := strings.Join(modules, ", ")
-			enableOpts := EnableOptions{
-				Dir:          *dir,
-				Ref:          *ref,
-				Modules:      modules,
-				WithRetry:    true,
-				WithConfig:   *withConfig,
-				WithAgentsMD: true,
-				DryRun:       *dryRun,
-			}
-			repoRoot, prRepo, canPR := a.detectPRTarget(ctx, client, *dir)
-			usePR := !*localOnly && canPR && strings.EqualFold(prRepo, repo)
-
-			// Only ask for a separate scaffold confirmation when --modules skipped interactive selection above.
-			proceed := !explicitModules
-			if explicitModules {
-				if usePR {
-					proceed = confirm("1. Open PR scaffolding "+modLabel+" on "+repo+" (leaves working tree clean)?", true)
-				} else {
-					proceed = confirm("1. Scaffold "+modLabel+" in "+*dir+"?", true)
-				}
-			}
-
-			if proceed {
-				if usePR {
-					if *dryRun {
-						if err := a.Enable(enableOpts); err != nil {
-							return err
-						}
-						fmt.Fprintf(a.Out, "%s Would open a single GitHub PR (%s) on %s from a clean temporary worktree\n",
-							st.Dim("[dry-run]"), modLabel, repo)
-						if hasDependabot {
-							a.ensureDependabotLabels(ctx, client, *dir, repo, true, true)
-						}
-					} else if err := a.enableViaPR(ctx, client, repoRoot, repo, enableOpts, hasDependabot); err != nil {
-						return err
-					}
-				} else {
-					if err := a.Enable(enableOpts); err != nil {
-						return err
-					}
-					if hasDependabot {
-						a.ensureDependabotLabels(ctx, client, *dir, repo, true, *dryRun)
-					}
-				}
-			}
-			fmt.Fprintln(a.Out)
-		} else {
-			fmt.Fprintln(a.Out)
 		}
 	}
 
-	// Step 2: Self-hosted macOS LaunchDaemon runner (auto-skipped on public repos or if a review-compatible runner is already online).
+	// Step 2: Self-hosted macOS LaunchDaemon runner (private repos) or GitHub-hosted backend defaults (public repos).
 	runnerAvailable := false
 	runnerAdded := false // Add also points REVIEW_RUNNER at the new runner
-	if !*skipRunner {
-		if isPublic {
-			fmt.Fprintf(a.Out, "%s 2. Public repository: skipping self-hosted runner (use GitHub-hosted Claude Actions instead).\n\n", st.Yellow("!"))
+	if isPublic {
+		if !*skipRunner {
+			fmt.Fprintf(a.Out, "%s 2. Public repository: skipping self-hosted runner (use GitHub-hosted Claude Actions instead).\n", st.Yellow("!"))
+		}
+		// Ensure public repos default to Claude on GitHub-hosted runners before opening the onboarding PR,
+		// so Prepare, review-retry, and steward do not queue on a nonexistent self-hosted Mac runner.
+		type publicVar struct {
+			name string
+			val  string
+		}
+		wantVars := []publicVar{{name: "REVIEW_BACKEND", val: "claude"}}
+		if hasReview {
+			wantVars = append(wantVars, publicVar{name: "REVIEW_RETRY_RUNNER", val: `"ubuntu-latest"`})
+		}
+		if hasSteward {
+			wantVars = append(wantVars, publicVar{name: "STEWARD_BACKEND", val: "claude"})
+		}
+		varCmd := func(v publicVar) string {
+			return fmt.Sprintf("gh variable set %s --body '%s' --repo %s", v.name, v.val, repo)
+		}
+		vars, vErr := client.Variables(ctx, repo)
+		if vErr != nil {
+			fmt.Fprintf(a.Out, "%s Could not inspect repository variables on %s (%v); set public-repo defaults manually before merging:\n",
+				st.Yellow("!"), repo, vErr)
+			for _, v := range wantVars {
+				fmt.Fprintf(a.Out, "   %s\n", varCmd(v))
+			}
 		} else {
-			alreadyOnline := false
-			var existingNames []string
-			if runners, rErr := client.Runners(ctx, repo); rErr == nil {
-				// F3: only consider a runner ready for reviews if it matches REVIEW_RUNNER (when set)
-				// or the default macOS ARM64 review labels (when unset).
-				wantSpec := `["self-hosted","macOS","ARM64"]`
-				if vars, vErr := client.Variables(ctx, repo); vErr == nil {
-					if v := strings.TrimSpace(vars["REVIEW_RUNNER"]); v != "" {
-						wantSpec = v
-					}
+			for _, v := range wantVars {
+				if strings.TrimSpace(vars[v.name]) != "" {
+					continue
 				}
-				if checkReviewRunnerMatch("REVIEW_RUNNER", wantSpec, runners) == nil {
-					alreadyOnline = true
-					for _, r := range runners {
-						if r.Status == "online" {
-							existingNames = append(existingNames, r.Name)
-						}
+				if *dryRun {
+					fmt.Fprintf(a.Out, "%s Would set %s=%s on %s\n", st.Dim("[dry-run]"), v.name, v.val, repo)
+					continue
+				}
+				if err := client.SetVariable(ctx, repo, v.name, v.val); err != nil {
+					fmt.Fprintf(a.Out, "%s Could not set %s=%s on %s (%v); run: %s\n",
+						st.Yellow("!"), v.name, v.val, repo, err, varCmd(v))
+					continue
+				}
+				fmt.Fprintf(a.Out, "%s Set %s=%s on %s\n", st.Green("✓"), v.name, v.val, repo)
+			}
+		}
+		fmt.Fprintln(a.Out)
+	} else if !*skipRunner {
+		alreadyOnline := false
+		var existingNames []string
+		if runners, rErr := client.Runners(ctx, repo); rErr == nil {
+			// F3: only consider a runner ready for reviews if it matches REVIEW_RUNNER (when set)
+			// or the default macOS ARM64 review labels (when unset).
+			wantSpec := `["self-hosted","macOS","ARM64"]`
+			if vars, vErr := client.Variables(ctx, repo); vErr == nil {
+				if v := strings.TrimSpace(vars["REVIEW_RUNNER"]); v != "" {
+					wantSpec = v
+				}
+			}
+			if checkReviewRunnerMatch("REVIEW_RUNNER", wantSpec, runners) == nil {
+				alreadyOnline = true
+				for _, r := range runners {
+					if r.Status == "online" {
+						existingNames = append(existingNames, r.Name)
 					}
 				}
 			}
-			if alreadyOnline {
-				runnerAvailable = true
-				fmt.Fprintf(a.Out, "%s 2. Self-hosted review runner already online on %s (%s)\n\n",
-					st.Green("✓"), repo, strings.Join(existingNames, ", "))
-			} else if confirm("2. Register headless macOS LaunchDaemon runner under "+*ciUser+"?", true) {
-				mgr := a.newManager()
-				if err := mgr.Add(ctx, macos.AddOptions{
-					Repo:            repo,
-					CIUser:          *ciUser,
-					NoPruneSchedule: *noPruneSchedule,
-					DryRun:          *dryRun,
-					Out:             a.Out,
-				}); err != nil {
-					return err
-				}
-				runnerAvailable = true
-				runnerAdded = true
-				fmt.Fprintln(a.Out)
+		}
+		if alreadyOnline {
+			runnerAvailable = true
+			fmt.Fprintf(a.Out, "%s 2. Self-hosted review runner already online on %s (%s)\n\n",
+				st.Green("✓"), repo, strings.Join(existingNames, ", "))
+		} else if confirm("2. Register headless macOS LaunchDaemon runner under "+*ciUser+"?", true) {
+			mgr := a.newManager()
+			if err := mgr.Add(ctx, macos.AddOptions{
+				Repo:            repo,
+				CIUser:          *ciUser,
+				NoPruneSchedule: *noPruneSchedule,
+				DryRun:          *dryRun,
+				Out:             a.Out,
+			}); err != nil {
+				return err
 			}
+			runnerAvailable = true
+			runnerAdded = true
+			fmt.Fprintln(a.Out)
 		}
 	}
 
@@ -377,6 +374,58 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		} else {
 			fmt.Fprintf(a.Out, "%s 4c. %s is already configured on %s.\n\n", st.Green("✓"), claudeOAuthSecretName, repo)
 		}
+	}
+
+	// Step 5: Single-PR workflow scaffolding (runs after runner, variables, credentials, and logins
+	// are ready so the onboarding PR's first Review run succeeds without missing runners or tokens).
+	if !*skipWorkflows && len(modules) > 0 {
+		modLabel := strings.Join(modules, ", ")
+		enableOpts := EnableOptions{
+			Dir:          *dir,
+			Ref:          *ref,
+			Modules:      modules,
+			WithRetry:    true,
+			WithConfig:   *withConfig,
+			WithAgentsMD: true,
+			DryRun:       *dryRun,
+		}
+		repoRoot, prRepo, canPR := a.detectPRTarget(ctx, client, *dir)
+		usePR := !*localOnly && canPR && strings.EqualFold(prRepo, repo)
+
+		// Only ask for a separate scaffold confirmation when --modules skipped interactive selection above.
+		proceed := !explicitModules
+		if explicitModules {
+			if usePR {
+				proceed = confirm("5. Open PR scaffolding "+modLabel+" on "+repo+" (leaves working tree clean)?", true)
+			} else {
+				proceed = confirm("5. Scaffold "+modLabel+" in "+*dir+"?", true)
+			}
+		}
+
+		if proceed {
+			if usePR {
+				if *dryRun {
+					if err := a.Enable(enableOpts); err != nil {
+						return err
+					}
+					fmt.Fprintf(a.Out, "%s Would open a single GitHub PR (%s) on %s from a clean temporary worktree\n",
+						st.Dim("[dry-run]"), modLabel, repo)
+					if hasDependabot {
+						a.ensureDependabotLabels(ctx, client, *dir, repo, true, true)
+					}
+				} else if err := a.enableViaPR(ctx, client, repoRoot, repo, enableOpts, hasDependabot); err != nil {
+					return err
+				}
+			} else {
+				if err := a.Enable(enableOpts); err != nil {
+					return err
+				}
+				if hasDependabot {
+					a.ensureDependabotLabels(ctx, client, *dir, repo, true, *dryRun)
+				}
+			}
+		}
+		fmt.Fprintln(a.Out)
 	}
 
 	if *dryRun {
