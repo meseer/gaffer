@@ -265,10 +265,10 @@ jobs:
           HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
         run: |
           export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-          if [ "$HAS_TOKEN" = "true" ]; then
-            echo "mode=action" >> "$GITHUB_OUTPUT"
-          elif [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+          if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
             echo "mode=local" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = "true" ]; then
+            echo "mode=action" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
             echo "::notice::Neither CLAUDE_CODE_OAUTH_TOKEN nor a local claude CLI is available; skipping Claude steward analysis."

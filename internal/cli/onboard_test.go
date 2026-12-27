@@ -3,12 +3,16 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/meseer/gaffer/internal/ghapp"
+
+	"github.com/meseer/gaffer/internal/macos"
 )
 
 func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t *testing.T) {
@@ -35,16 +39,16 @@ func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t 
 	fx := &authStubExec{
 		lookups: map[string]error{"claude": os.ErrNotExist},
 		outputs: map[string]string{
-			"git -C " + dir + " remote get-url origin":                               "https://github.com/meseer/fistful-web.git\n",
-			"gh auth status":                                                         "Logged in\n",
-			"id ci":                                                                  "uid=502(ci)\n",
-			"df -h /":                                                                "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
-			"gh api repos/meseer/fistful-web":                                        `{"id":999,"full_name":"meseer/fistful-web","private":true,"default_branch":"main","owner":{"id":555,"type":"User"}}`,
-			"gh api repos/meseer/fistful-web/actions/runners":                        `{"runners":[{"id":1,"name":"fistful-web-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"fistful-web-ci"}]}]}`,
-			"gh api repos/meseer/fistful-web/labels --paginate --jq .[].name":        "bug\n",
-			"gh secret list --repo meseer/fistful-web --json name":                   `[]`,
-			"gh secret list --app dependabot --repo meseer/fistful-web --json name":  `[]`,
-			"gh variable list --repo meseer/fistful-web --json name,value":           `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"fistful-web-ci\"]"}]`,
+			"git -C " + dir + " remote get-url origin": "https://github.com/meseer/fistful-web.git\n",
+			"gh auth status":                  "Logged in\n",
+			"id ci":                           "uid=502(ci)\n",
+			"df -h /":                         "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+			"gh api repos/meseer/fistful-web": `{"id":999,"full_name":"meseer/fistful-web","private":true,"default_branch":"main","owner":{"id":555,"type":"User"}}`,
+			"gh api repos/meseer/fistful-web/actions/runners":                       `{"runners":[{"id":1,"name":"fistful-web-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"fistful-web-ci"}]}]}`,
+			"gh api repos/meseer/fistful-web/labels --paginate --jq .[].name":       "bug\n",
+			"gh secret list --repo meseer/fistful-web --json name":                  `[]`,
+			"gh secret list --app dependabot --repo meseer/fistful-web --json name": `[]`,
+			"gh variable list --repo meseer/fistful-web --json name,value":          `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"fistful-web-ci\"]"}]`,
 		},
 	}
 
@@ -142,18 +146,18 @@ func TestOnboardYesSkipsBrowserAppLinuxRunnerNotSkippedAndWarnsUnmirroredClaude(
 	fx := &authStubExec{
 		lookups: map[string]error{"claude": os.ErrNotExist},
 		outputs: map[string]string{
-			"git -C " + dir + " remote get-url origin":                               "https://github.com/meseer/demo.git\n",
-			"gh auth status":                                                         "Logged in\n",
-			"id ci":                                                                  "uid=502(ci)\n",
-			"df -h /":                                                                "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
-			"gh api repos/meseer/demo":                                               `{"id":10,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":20,"type":"User"}}`,
+			"git -C " + dir + " remote get-url origin": "https://github.com/meseer/demo.git\n",
+			"gh auth status":           "Logged in\n",
+			"id ci":                    "uid=502(ci)\n",
+			"df -h /":                  "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+			"gh api repos/meseer/demo": `{"id":10,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":20,"type":"User"}}`,
 			// F3: Linux-only online runner does NOT match default macOS ARM64 review labels.
-			"gh api repos/meseer/demo/actions/runners":                               `{"runners":[{"id":1,"name":"linux-build","status":"online","labels":[{"name":"self-hosted"},{"name":"Linux"},{"name":"X64"}]}]}`,
-			"gh variable list --repo meseer/demo --json name,value":                  `[]`,
-			"gh api repos/meseer/demo/labels --paginate --jq .[].name":               "dependencies\n",
+			"gh api repos/meseer/demo/actions/runners":                 `{"runners":[{"id":1,"name":"linux-build","status":"online","labels":[{"name":"self-hosted"},{"name":"Linux"},{"name":"X64"}]}]}`,
+			"gh variable list --repo meseer/demo --json name,value":    `[]`,
+			"gh api repos/meseer/demo/labels --paginate --jq .[].name": "dependencies\n",
 			// F4: CLAUDE_CODE_OAUTH_TOKEN in Actions only, missing in Dependabot secrets.
-			"gh secret list --repo meseer/demo --json name":                          `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
-			"gh secret list --app dependabot --repo meseer/demo --json name":         `[]`,
+			"gh secret list --repo meseer/demo --json name":                  `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+			"gh secret list --app dependabot --repo meseer/demo --json name": `[]`,
 		},
 	}
 
@@ -228,5 +232,129 @@ func TestOnboardYesSkipsBrowserAppLinuxRunnerNotSkippedAndWarnsUnmirroredClaude(
 	}
 	if !strings.Contains(out.String(), "gaffer auth dependabot meseer/demo") {
 		t.Errorf("F2: expected dependabot hint on /dev/null EOF, got:\n%s", out.String())
+	}
+}
+
+// demoVars is the repository's Actions variables; by default reviews run on the Mac.
+var demoVars = macVars
+
+const macVars = `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\"]"}]`
+
+func onboardDemo(t *testing.T, fx *authStubExec, private bool, stdin string, extra ...string) string {
+	t.Helper()
+	noFile := errors.New("HTTP 404")
+	if fx.errs == nil {
+		fx.errs = map[string]error{}
+	}
+	fx.errs["gh api repos/meseer/demo/contents/.github/dependabot.yml --jq .type"] = noFile
+	fx.errs["gh api repos/meseer/demo/contents/.github/dependabot.yaml --jq .type"] = noFile
+	fx.outputs = map[string]string{
+		"gh api repos/meseer/demo":                              fmt.Sprintf(`{"id":1,"full_name":"meseer/demo","private":%v,"default_branch":"main","owner":{"id":2,"type":"User"}}`, private),
+		"gh api repos/meseer/demo/actions/runners":              `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
+		"gh secret list --repo meseer/demo --json name":         `[]`,
+		"gh variable list --repo meseer/demo --json name,value": demoVars,
+	}
+	fx.runOut = map[string]string{
+		"script -q /dev/null claude setup-token":    testClaudeToken + "\n", // macOS
+		"script -q -c claude setup-token /dev/null": testClaudeToken + "\n", // Linux
+	}
+	var out bytes.Buffer
+	app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: fx, In: strings.NewReader(stdin), Out: &out, Err: &out}
+	args := append([]string{"onboard", "meseer/demo", "--skip-workflows", "--no-plugins"}, extra...)
+	if err := app.Run(context.Background(), args); err != nil {
+		t.Fatalf("onboard %v failed: %v\n%s", extra, err, out.String())
+	}
+	if strings.Contains(out.String(), testClaudeToken) || strings.Contains(strings.Join(fx.runs, "\n"), testClaudeToken) {
+		t.Error("token leaked to output or a command line")
+	}
+	return out.String()
+}
+
+func TestOnboardSetsUpRunnerLoginsOnPrivateRepo(t *testing.T) {
+	missing := func(names ...string) *authStubExec {
+		fx := &authStubExec{errs: map[string]error{}}
+		for _, n := range names {
+			l, _ := macos.FindReviewerLogin(n)
+			for _, f := range []string{l.File, l.AltFile} {
+				fx.errs["test -s /Users/ci/"+f] = errors.New("exit status 1")
+			}
+		}
+		return fx
+	}
+
+	// Everything present: no prompt, no sudo, no repository secret.
+	fx := missing()
+	out := onboardDemo(t, fx, true, "")
+	if strings.Contains(strings.Join(fx.runs, "\n"), "sudo") || strings.Contains(out, "now?") {
+		t.Errorf("expected no sudo or prompts when logins exist:\n%s", out)
+	}
+
+	// Only Claude missing: Enter stores the token for the runner user, not on the repository.
+	fx = missing("claude")
+	out = onboardDemo(t, fx, true, "\n")
+	if fx.capturedIn[storeClaudeCmd] != testClaudeToken+"\n" {
+		t.Errorf("expected token stored for ci; captured=%v\n%s", fx.capturedIn, out)
+	}
+	if _, ok := fx.capturedIn["gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo meseer/demo"]; ok {
+		t.Error("private repo with a runner must not get a repository secret")
+	}
+
+	// --yes and --dry-run never start a login.
+	for _, flag := range []string{"--yes", "--dry-run"} {
+		fx = missing("agy", "claude", "codex")
+		out = onboardDemo(t, fx, true, "", flag)
+		if strings.Contains(strings.Join(fx.runs, "\n"), "login") || !strings.Contains(out, "gaffer auth agy") {
+			t.Errorf("%s: expected hints only:\n%s", flag, out)
+		}
+	}
+
+	// A failed login warns and onboarding still finishes.
+	fx = missing("claude")
+	fx.lookups = map[string]error{"claude": os.ErrNotExist}
+	if out = onboardDemo(t, fx, true, "\n"); !strings.Contains(out, "Re-run later: gaffer auth claude") || !strings.Contains(out, "Running doctor check") {
+		t.Errorf("expected warning and doctor run:\n%s", out)
+	}
+}
+
+func TestOnboardStoresRepoSecretForPublicRepo(t *testing.T) {
+	const setSecret = "gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo meseer/demo"
+	fx := &authStubExec{}
+	if out := onboardDemo(t, fx, false, "\n"); fx.capturedIn[setSecret] != testClaudeToken {
+		t.Errorf("expected repository secret on a public repo; captured=%v\n%s", fx.capturedIn, out)
+	}
+	for _, tc := range []struct {
+		stdin string
+		extra []string
+	}{{"n\n", nil}, {"", []string{"--yes"}}, {"", []string{"--dry-run"}}} {
+		fx = &authStubExec{}
+		if out := onboardDemo(t, fx, false, tc.stdin, tc.extra...); fx.capturedIn[setSecret] != "" {
+			t.Errorf("%v: stored a secret unexpectedly:\n%s", tc.extra, out)
+		}
+	}
+}
+
+func TestClaudeCredentialFollowsWhereClaudeRuns(t *testing.T) {
+	const setSecret = "gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo meseer/demo"
+	defer func() { demoVars = macVars }()
+	// A private repo with a Mac runner still runs Claude on ubuntu-latest in all of these.
+	for _, vars := range []string{
+		`[]`,
+		`[{"name":"REVIEW_RUNNER","value":"\"ubuntu-latest\""}]`,
+		`[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\"]"},{"name":"CLAUDE_RUNNER","value":"\"ubuntu-latest\""}]`,
+	} {
+		demoVars = vars
+		fx := &authStubExec{}
+		out := onboardDemo(t, fx, true, "\n")
+		if fx.capturedIn[setSecret] != testClaudeToken || strings.Contains(out, "Claude login found") {
+			t.Errorf("%s: expected the repository secret, captured=%v\n%s", vars, fx.capturedIn, out)
+		}
+		if !strings.Contains(out, "Claude reviews on GitHub-hosted runners cannot sign in") {
+			t.Errorf("%s: expected doctor to warn about the missing secret:\n%s", vars, out)
+		}
+	}
+	for raw, want := range map[string]bool{`["self-hosted","x"]`: true, `"self-hosted"`: true, `"ubuntu-latest"`: false, ``: false, `bad`: false} {
+		if got := claudeRunsSelfHosted(map[string]string{"REVIEW_RUNNER": raw}); got != want {
+			t.Errorf("claudeRunsSelfHosted(%s) = %v, want %v", raw, got, want)
+		}
 	}
 }

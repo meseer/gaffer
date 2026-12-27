@@ -50,7 +50,7 @@ func (s *authStubExec) Run(_ context.Context, opts executil.RunOptions, name str
 	if text, ok := s.runOut[k]; ok && opts.Stdout != nil {
 		_, _ = io.WriteString(opts.Stdout, text)
 	}
-	return nil
+	return s.errs[k]
 }
 
 func TestExtractClaudeOAuthTokenHandlesANSIAndPTYWrap(t *testing.T) {

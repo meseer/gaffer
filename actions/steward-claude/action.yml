@@ -1,5 +1,5 @@
 name: Gaffer Steward with Claude
-description: Run a read-only weekly architecture steward analysis using Claude Code (via OAuth token in GitHub Actions or native local `claude` CLI on a self-hosted runner).
+description: Run a read-only weekly architecture steward analysis using Claude Code (directly with the `claude` CLI on a self-hosted runner, or via claude-code-action on a GitHub-hosted runner).
 
 inputs:
   model:
@@ -9,7 +9,7 @@ inputs:
   turns:
     required: true
   claude_code_oauth_token:
-    description: Optional Claude Code OAuth token; if empty on a self-hosted runner, uses the runner's local `claude` login
+    description: Claude Code OAuth token for GitHub-hosted runners; self-hosted runners prefer the login stored by `gaffer auth claude`
     required: false
     default: ''
   github_token:
@@ -42,10 +42,12 @@ runs:
         HAS_TOKEN: ${{ inputs.claude_code_oauth_token != '' }}
       run: |
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-        if [ "$HAS_TOKEN" = "true" ]; then
-          echo "mode=action" >> "$GITHUB_OUTPUT"
-        elif [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+        # Self-hosted runners run the claude CLI directly, like agy and codex. The Action is
+        # for GitHub-hosted runners, or a self-hosted runner without the CLI installed.
+        if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
           echo "mode=local" >> "$GITHUB_OUTPUT"
+        elif [ "$HAS_TOKEN" = "true" ]; then
+          echo "mode=action" >> "$GITHUB_OUTPUT"
         else
           echo "mode=skip" >> "$GITHUB_OUTPUT"
           echo "reason=no token" >> "$GITHUB_OUTPUT"
@@ -150,8 +152,19 @@ runs:
         TURNS: ${{ inputs.turns }}
         REPO: ${{ github.repository }}
         GATE_SETTINGS: ${{ steps.gate.outputs.settings }}
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude_code_oauth_token }}
       run: |
         set -euo pipefail
+        # Like agy and codex, Claude signs in from a file only the runner user can read
+        # (`gaffer auth claude`). The repository secret is the fallback.
+        token_file="$HOME/.config/gaffer/claude-oauth-token"
+        if [ -s "$token_file" ]; then
+          CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '[:space:]' < "$token_file")
+          echo "::add-mask::$CLAUDE_CODE_OAUTH_TOKEN"
+          export CLAUDE_CODE_OAUTH_TOKEN
+        elif [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+          unset CLAUDE_CODE_OAUTH_TOKEN
+        fi
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
         file="$RUNNER_TEMP/claude-steward-local-output.json"
         err="$RUNNER_TEMP/claude-steward-local-stderr.txt"

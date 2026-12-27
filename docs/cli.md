@@ -32,7 +32,7 @@ Guided single-command interactive onboarding with sensible defaults and zero dup
 1. Lets you choose modules (`review`, `steward`, `dependabot` — all default Yes) and opens **one single PR** from a clean temporary worktree (leaving your checkout untouched), creating any missing GitHub labels (`dependencies`).
 2. Registers a headless macOS LaunchDaemon runner under `ci` (automatically skipped on public repos or if an online runner already exists).
 3. Installs zero-token Claude Code / Antigravity status plugins if not already installed.
-4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, checks `CLAUDE_CODE_OAUTH_TOKEN`, and runs `gaffer doctor`.
+4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, checks the reviewer logins on this Mac and offers to set up missing ones (or stores `CLAUDE_CODE_OAUTH_TOKEN` for repos on GitHub-hosted runners), and runs `gaffer doctor`.
 
 Flags: `--dir`, `--ref v0`, `--modules review,steward,dependabot`, `--no-steward`, `--no-dependabot`, `--local`, `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
 
@@ -85,21 +85,36 @@ gaffer plugins status               # show installed status plugins
 gaffer plugins uninstall            # remove gaffer plugin registrations cleanly
 ```
 
-### `gaffer auth <app|claude|dependabot> [owner/repo]`
+### `gaffer auth <app|agy|claude|codex|dependabot>`
 
-Guided setup for optional GitHub Apps and repository secrets:
+**Reviewer logins (self-hosted runner).** All three reviewers work the same way: log in once per Mac, and every runner under the `ci` user shares it.
+
+```bash
+gaffer auth agy       # ~ci/.gemini/antigravity-cli/ (agy picks the file name)
+gaffer auth claude    # ~ci/.config/gaffer/claude-oauth-token
+gaffer auth codex     # ~ci/.codex/auth.json
+```
+
+Each command opens or prints a browser login, then checks that the file exists. The files are readable only by the runner user (mode `0600`), and no keychain or repository secret is involved. Run the command again to replace a login; Claude's token lasts one year. `--ci-user` picks another runner user. Any job that runs as `ci` can read these files, so keep untrusted code off these runners.
+
+**GitHub-hosted runners (public repos).** They cannot read files on your Mac, so Claude needs a repository secret there:
+
+```bash
+gaffer auth claude meseer/gaffer              # stores CLAUDE_CODE_OAUTH_TOKEN on the repository
+                                              # (auto-mirrors to Dependabot secrets when .github/dependabot.yml exists)
+gaffer auth claude --dependabot meseer/repo   # force mirroring to Dependabot secrets too (--no-dependabot to skip)
+```
+
+On a self-hosted runner the login file wins if both exist, and the secret is the fallback.
+
+**GitHub Apps:**
 
 ```bash
 gaffer auth app meseer/gaffer                 # 1-click per-account gaffer[bot] review App (saved in Keychain, reused on new repos)
-gaffer auth claude meseer/gaffer              # launches 'claude setup-token' and stores CLAUDE_CODE_OAUTH_TOKEN
-                                              # (auto-mirrors to Dependabot secrets when .github/dependabot.yml exists)
-gaffer auth claude --dependabot meseer/repo   # force mirroring to Dependabot secrets too (--no-dependabot to skip)
 gaffer auth dependabot meseer/repo            # 1-click per-repo Dependabot merge App (single-repo blast radius, never expires)
 gaffer auth dependabot --pat meseer/repo      # fallback: opens pre-filled fine-grained PAT URL & stores DEPENDABOT_MERGE_TOKEN
 ```
 
-On private repos with a self-hosted Mac runner where `claude` is already logged in under `ci`, `gaffer` runs the local `claude` CLI natively with zero repository secrets.
-
 ### `gaffer doctor [owner/repo]`
 
-Verifies `gh` auth, `ci` user, free disk space, LaunchDaemon runner status, and (for the target repo) visibility, registered runners, `REVIEW_RUNNER`, and `CLAUDE_CODE_OAUTH_TOKEN`.
+Verifies `gh` auth, `ci` user, free disk space, LaunchDaemon runner status, and (for the target repo) visibility, registered runners, `REVIEW_RUNNER`, reviewer logins (that the files exist, not that they are still valid), and `CLAUDE_CODE_OAUTH_TOKEN`.

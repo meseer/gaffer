@@ -10,7 +10,7 @@ Three phases keep the AI session strictly read-only:
    - Scheduled every 3 hours (`17 */3 * * *`) so dropped GitHub cron ticks or usage limits never lose the week. `due.py` runs only if this week's report is not out yet, no active `usage-limit-<unix>` cooldown is pending, and fewer than 3 non-limit runs failed this week.
    - `gather.py` collects `metrics.json` (generic `git ls-files` metrics, or custom `.github/steward/metrics.py` if present), `previous.json`, `prs.json` (merged PRs + latest review findings), `debt.json`, `area.json`, and optional `usage.json` (Cloudflare GraphQL analytics).
 2. **Analyse (`Antigravity` → `Claude Actions`):**
-   - Runs read-only over the repo at `main` and `.steward-context/`. `antigravity` runs on the Mac runner with `contents: read`, `persist-credentials: false`, and zero secrets; `claude` runs read-only via `anthropics/claude-code-action` if `CLAUDE_CODE_OAUTH_TOKEN` is configured.
+   - Runs read-only over the repo at `main` and `.steward-context/`. `antigravity` runs on the Mac runner with `contents: read`, `persist-credentials: false`, and zero secrets; `claude` runs read-only, directly with the `claude` CLI on a self-hosted runner (signed in by `gaffer auth claude`) or via `anthropics/claude-code-action` with `CLAUDE_CODE_OAUTH_TOKEN` on a GitHub-hosted one.
 3. **Publish (`actions/steward-publish`):**
    - Validates kebab-case debt keys, caps new issues at 5/week, protects in-progress issues from cancellation, holds `next_refactor` until 2 earlier reports exist, blocks `usage` issues from becoming `next_refactor`, substitutes `{{debt:key}}` links, and publishes the report.
 
