@@ -16,13 +16,16 @@ import (
 // ReviewerLogin describes one AI reviewer's login on the runner. Every provider follows the
 // same model: log in once per Mac, stored in one file only the runner user can read.
 type ReviewerLogin struct {
-	Name   string   // gaffer auth <Name>
-	Label  string   // display name
-	CLI    string   // command the runner executes
-	File   string   // credential file, relative to the runner user's home
-	Login  []string // interactive login run as the runner user; nil if gaffer writes File itself
-	OptIn  bool     // not one of the default review backends
-	Prompt string   // what to do while Login runs
+	Name  string // gaffer auth <Name>
+	Label string // display name
+	CLI   string // command the runner executes
+	File  string // credential file, relative to the runner user's home
+	// AltFile is another place the CLI may keep the credential, depending on its version.
+	AltFile string
+	Status  []string // exits 0 when the CLI is signed in; required with Login
+	Login   []string // interactive login run as the runner user; nil if gaffer writes File itself
+	OptIn   bool     // not one of the default review backends
+	Prompt  string   // what to do while Login runs
 }
 
 // ReviewerLogins lists the providers in default review order. The Claude path is also read by
@@ -30,9 +33,11 @@ type ReviewerLogin struct {
 var ReviewerLogins = []ReviewerLogin{
 	{
 		Name: "agy", Label: "Antigravity", CLI: "agy",
-		File:   ".gemini/antigravity-cli/antigravity-oauth-token",
-		Login:  []string{"agy", "login"},
-		Prompt: "Open the printed URL in your browser and approve.",
+		File:    ".gemini/antigravity-cli/antigravity-oauth-token",
+		AltFile: ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+		Login:   []string{"agy", "login"},
+		Status:  []string{"agy", "login", "--status"},
+		Prompt:  "Open the printed URL in your browser and approve.",
 	},
 	{
 		Name: "claude", Label: "Claude", CLI: "claude",
@@ -42,6 +47,7 @@ var ReviewerLogins = []ReviewerLogin{
 		Name: "codex", Label: "Codex", CLI: "codex",
 		File:   ".codex/auth.json",
 		Login:  []string{"codex", "login", "--device-auth"},
+		Status: []string{"codex", "login", "status"},
 		Prompt: "Open the printed URL in your browser and enter the code.",
 		OptIn:  true,
 	},
@@ -85,37 +91,37 @@ func (m Manager) LoginStatus(ctx context.Context, ciUser string, l ReviewerLogin
 	if err != nil {
 		return false, false
 	}
-	file := path.Join(home, l.File)
 	quiet := executil.RunOptions{Stdout: io.Discard, Stderr: io.Discard}
-	if m.Exec.Run(ctx, quiet, "test", "-s", file) == nil {
-		return true, true
+	files := []string{path.Join(home, l.File)}
+	if l.AltFile != "" {
+		files = append(files, path.Join(home, l.AltFile))
 	}
-	// The file is known to be missing if its nearest existing parent can be searched.
-	for dir := path.Dir(file); ; dir = path.Dir(dir) {
-		if dir == home || dir == "/" || m.Exec.Run(ctx, quiet, "test", "-e", dir) == nil {
-			if m.Exec.Run(ctx, quiet, "test", "-x", dir) == nil {
-				return false, true
+	missing := 0
+	for _, file := range files {
+		if m.Exec.Run(ctx, quiet, "test", "-s", file) == nil {
+			return true, true
+		}
+		// The file is known to be missing if its nearest existing parent can be searched.
+		for dir := path.Dir(file); ; dir = path.Dir(dir) {
+			if dir == home || dir == "/" || m.Exec.Run(ctx, quiet, "test", "-e", dir) == nil {
+				if m.Exec.Run(ctx, quiet, "test", "-x", dir) == nil {
+					missing++
+				}
+				break
 			}
-			break
 		}
 	}
+	if missing == len(files) {
+		return false, true
+	}
 	var buf bytes.Buffer
-	_ = m.sudoRun(ctx, executil.RunOptions{Stdout: &buf, Stderr: io.Discard},
-		"-n", "-u", ciUser, "sh", "-c", `test -s "$1" && echo yes || echo no`, "_", file)
+	_ = m.sudoRun(ctx, executil.RunOptions{Stdout: &buf, Stderr: io.Discard}, append([]string{
+		"-n", "-u", ciUser, "sh", "-c", `for f; do test -s "$f" && echo yes && exit; done; echo no`, "_"}, files...)...)
 	answer := strings.TrimSpace(buf.String())
 	return answer == "yes", answer == "yes" || answer == "no"
 }
 
-// checksum identifies a credential file's contents, or returns "" if it does not exist.
-func (m Manager) checksum(ctx context.Context, ciUser, file string) string {
-	var buf bytes.Buffer
-	if m.sudoRun(ctx, executil.RunOptions{Stdout: &buf, Stderr: io.Discard}, "-u", ciUser, "cksum", file) != nil {
-		return ""
-	}
-	return buf.String()
-}
-
-// SetupLogin logs the runner user in to one reviewer and checks that the credential file exists.
+// SetupLogin logs the runner user in to one reviewer and checks that it worked.
 func (m Manager) SetupLogin(ctx context.Context, l ReviewerLogin, opts LoginOptions) error {
 	out := opts.Out
 	if out == nil {
@@ -157,28 +163,30 @@ func (m Manager) SetupLogin(ctx context.Context, l ReviewerLogin, opts LoginOpti
 
 	if l.Login != nil {
 		fmt.Fprintf(out, "%s Logging in to %s as user %q. %s\n", st.Cyan("->"), l.Label, ciUser, l.Prompt)
-		before := m.checksum(ctx, ciUser, file)
 		if err := m.sudoRun(ctx, executil.RunOptions{Stdin: opts.In, Stdout: out, Stderr: out},
 			asUser(ciUser, home, l.Login...)...); err != nil {
 			return fmt.Errorf("%s login failed: %w", l.Label, err)
 		}
-		if before != "" && m.checksum(ctx, ciUser, file) == before {
-			return fmt.Errorf("%s login finished but did not replace the existing login in %s", l.Label, file)
+		// Ask the CLI rather than checking its files: where it stores logins can change.
+		if err := m.sudoRun(ctx, quiet, asUser(ciUser, home, l.Status...)...); err != nil {
+			return fmt.Errorf("%s login finished, but `%s` says user %q is not signed in", l.Label, strings.Join(l.Status, " "), ciUser)
 		}
-	} else {
-		token, err := opts.Token()
-		if err != nil {
-			return err
-		}
-		// The token travels on stdin so it never appears in the process list.
-		if err := m.sudoRun(ctx, executil.RunOptions{Stdin: strings.NewReader(token + "\n"), Stdout: io.Discard},
-			"-u", ciUser, "sh", "-c",
-			`mkdir -p "$(dirname "$1")" && umask 077 && cat > "$1.tmp" && mv -f "$1.tmp" "$1"`, "_", file); err != nil {
-			return fmt.Errorf("store %s login: %w", l.Label, err)
-		}
+		fmt.Fprintf(out, "%s %s login ready for every runner under %q\n", st.Green("✓"), l.Label, ciUser)
+		return nil
+	}
+
+	token, err := opts.Token()
+	if err != nil {
+		return err
+	}
+	// The token travels on stdin so it never appears in the process list.
+	if err := m.sudoRun(ctx, executil.RunOptions{Stdin: strings.NewReader(token + "\n"), Stdout: io.Discard},
+		"-u", ciUser, "sh", "-c",
+		`mkdir -p "$(dirname "$1")" && umask 077 && cat > "$1.tmp" && mv -f "$1.tmp" "$1"`, "_", file); err != nil {
+		return fmt.Errorf("store %s login: %w", l.Label, err)
 	}
 	if err := m.sudoRun(ctx, quiet, "-u", ciUser, "test", "-s", file); err != nil {
-		return fmt.Errorf("%s login finished, but %s was not created", l.Label, file)
+		return fmt.Errorf("%s login was not saved in %s", l.Label, file)
 	}
 	fmt.Fprintf(out, "%s %s login ready for every runner under %q (%s)\n", st.Green("✓"), l.Label, ciUser, file)
 	return nil

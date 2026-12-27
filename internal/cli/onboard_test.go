@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/meseer/gaffer/internal/ghapp"
+
+	"github.com/meseer/gaffer/internal/macos"
 )
 
 func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t *testing.T) {
@@ -272,7 +274,10 @@ func TestOnboardSetsUpRunnerLoginsOnPrivateRepo(t *testing.T) {
 	missing := func(names ...string) *authStubExec {
 		fx := &authStubExec{errs: map[string]error{}}
 		for _, n := range names {
-			fx.errs["test -s "+runnerLoginFile(n)] = errors.New("exit status 1")
+			l, _ := macos.FindReviewerLogin(n)
+			for _, f := range []string{l.File, l.AltFile} {
+				fx.errs["test -s /Users/ci/"+f] = errors.New("exit status 1")
+			}
 		}
 		return fx
 	}

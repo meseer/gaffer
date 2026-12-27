@@ -31,14 +31,23 @@ func runAuth(fx *authStubExec, stdin string, args ...string) (string, error) {
 
 func TestAuthRunnerLogins(t *testing.T) {
 	// Same command shape for all three; agy and codex run their own login as ci.
-	for name, login := range map[string]string{"agy": "agy login", "codex": "codex login --device-auth"} {
+	for name, cmds := range map[string][2]string{
+		"agy":   {"agy login", "agy login --status"},
+		"codex": {"codex login --device-auth", "codex login status"},
+	} {
+		login, status := cmds[0], cmds[1]
 		fx := &authStubExec{}
 		out, err := runAuth(fx, "", name)
 		if err != nil || !strings.Contains(strings.Join(fx.runs, "\n"), asCI+login) {
 			t.Errorf("%s: expected %q as ci, err=%v runs=%v", name, login, err, fx.runs)
 		}
-		if !strings.Contains(out, runnerLoginFile(name)) {
-			t.Errorf("%s: expected the credential path in output:\n%s", name, out)
+		if !strings.Contains(out, "login ready") {
+			t.Errorf("%s: expected success:\n%s", name, out)
+		}
+		// The CLI has the last word: exiting 0 without being signed in is a failure.
+		fx = &authStubExec{errs: map[string]error{asCI + status: errors.New("exit status 1")}}
+		if out, err := runAuth(fx, "", name); err == nil || !strings.Contains(err.Error(), "not signed in") || strings.Contains(out, "login ready") {
+			t.Errorf("%s: expected not-signed-in error, got %v\n%s", name, err, out)
 		}
 	}
 
@@ -52,16 +61,10 @@ func TestAuthRunnerLogins(t *testing.T) {
 		t.Errorf("token leaked or GitHub touched: %v\n%s", fx.runs, out)
 	}
 
-	// Login that leaves no credential file is reported as a failure.
-	fx = &authStubExec{errs: map[string]error{"sudo -u ci test -s " + runnerLoginFile("agy"): errors.New("exit status 1")}}
-	if _, err := runAuth(fx, "", "agy"); err == nil || !strings.Contains(err.Error(), "was not created") {
+	// A token that did not reach the file is reported as a failure.
+	fx = &authStubExec{errs: map[string]error{"sudo -u ci test -s " + runnerLoginFile("claude"): errors.New("exit status 1")}}
+	if _, err := runAuth(fx, testClaudeToken+"\n", "claude", "--stdin"); err == nil || !strings.Contains(err.Error(), "was not saved") {
 		t.Errorf("expected missing-file error, got %v", err)
-	}
-
-	// A login that leaves an old file untouched must not be reported as ready.
-	fx = &authStubExec{runOut: map[string]string{"sudo -u ci cksum " + runnerLoginFile("agy"): "123 581 token\n"}}
-	if _, err := runAuth(fx, "", "agy"); err == nil || !strings.Contains(err.Error(), "did not replace") {
-		t.Errorf("expected stale-login error, got %v", err)
 	}
 
 	// Missing CLI stops before asking for a token.
@@ -84,15 +87,17 @@ func TestLoginStatusDistinguishesMissingFromUnknown(t *testing.T) {
 	l, _ := macos.FindReviewerLogin("agy")
 	fail := errors.New("exit status 1")
 	file := runnerLoginFile("agy")
-	sudoCmd := `sudo -n -u ci sh -c test -s "$1" && echo yes || echo no _ ` + file
-	unreadable := map[string]error{"test -s " + file: fail, "test -x /Users/ci/.gemini/antigravity-cli": fail}
+	alt := "/Users/ci/" + l.AltFile
+	sudoCmd := `sudo -n -u ci sh -c for f; do test -s "$f" && echo yes && exit; done; echo no _ ` + file + " " + alt
+	unreadable := map[string]error{"test -s " + file: fail, "test -s " + alt: fail, "test -x /Users/ci/.gemini/antigravity-cli": fail}
 	for name, tc := range map[string]struct {
 		fx             *authStubExec
 		present, known bool
 	}{
-		"present": {&authStubExec{}, true, true},
-		"missing": {&authStubExec{errs: map[string]error{"test -s " + file: fail}}, false, true},
-		"no directory": {&authStubExec{errs: map[string]error{"test -s " + file: fail,
+		"present":         {&authStubExec{}, true, true},
+		"only newer file": {&authStubExec{errs: map[string]error{"test -s " + file: fail}}, true, true},
+		"missing":         {&authStubExec{errs: map[string]error{"test -s " + file: fail, "test -s " + alt: fail}}, false, true},
+		"no directory": {&authStubExec{errs: map[string]error{"test -s " + file: fail, "test -s " + alt: fail,
 			"test -e /Users/ci/.gemini/antigravity-cli": fail, "test -e /Users/ci/.gemini": fail}}, false, true},
 		"sudo says yes":  {&authStubExec{errs: unreadable, runOut: map[string]string{sudoCmd: "yes\n"}}, true, true},
 		"sudo says no":   {&authStubExec{errs: unreadable, runOut: map[string]string{sudoCmd: "no\n"}}, false, true},

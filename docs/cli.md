@@ -90,7 +90,7 @@ gaffer plugins uninstall            # remove gaffer plugin registrations cleanly
 **Reviewer logins (self-hosted runner).** All three reviewers work the same way: log in once per Mac, and every runner under the `ci` user shares it.
 
 ```bash
-gaffer auth agy       # ~ci/.gemini/antigravity-cli/antigravity-oauth-token
+gaffer auth agy       # ~ci/.gemini/antigravity-cli/ (agy picks the file name)
 gaffer auth claude    # ~ci/.config/gaffer/claude-oauth-token
 gaffer auth codex     # ~ci/.codex/auth.json
 ```
