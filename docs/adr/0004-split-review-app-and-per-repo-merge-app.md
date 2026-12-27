@@ -51,6 +51,12 @@ friction.
   can opt back into holding `0.x` minors via `dependabot.zero_minor_auto_merge: false` in
   the default branch's `.github/gaffer.yml` or workflow input `allow_zero_minor: 'false'`.)*
 
+Private repository onboarding sets `DEPENDABOT_MERGE_RUNNER` for the enabled
+merge workflow when a self-hosted runner is available. This saves hosted minutes
+on scheduled checks. The choice is explicit per workflow because the merge job
+has write credentials and a persistent host may also run reviews. Existing
+overrides are preserved. The reusable workflow defaults to isolated Ubuntu.
+
 ## Consequences
 
 - Every future repo gets `gaffer[bot]` identity with zero browser clicks and zero write

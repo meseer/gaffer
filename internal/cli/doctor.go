@@ -319,6 +319,10 @@ func claudeRunsSelfHosted(vars map[string]string) bool {
 	if raw == "" {
 		raw = strings.TrimSpace(vars["REVIEW_RUNNER"])
 	}
+	return runsSelfHosted(raw)
+}
+
+func runsSelfHosted(raw string) bool {
 	var labels []string
 	if json.Unmarshal([]byte(raw), &labels) != nil {
 		var single string

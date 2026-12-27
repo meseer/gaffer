@@ -592,7 +592,7 @@ func (m Manager) List(ctx context.Context) ([]ManagedRunner, error) {
 }
 
 // Remove cleanly unloads the LaunchDaemon, unregisters the runner in GitHub,
-// removes REVIEW_RUNNER if it still points at this runner, and deletes its directory.
+// removes workflow variables pointing at this runner, and deletes its directory.
 func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 	out := opts.Out
 	if out == nil {
@@ -641,7 +641,7 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 
 	st := term.ForWriter(out)
 	if opts.DryRun {
-		fmt.Fprintf(out, "%s Would unload %s, unregister from %s, clean REVIEW_RUNNER if matching, delete %s, and remove %s\n",
+		fmt.Fprintf(out, "%s Would unload %s, unregister from %s, clean matching workflow runner variables, delete %s, and remove %s\n",
 			st.Dim("[dry-run]"), label, opts.Repo, runnerDir, plistPath)
 		return nil
 	}
@@ -681,19 +681,25 @@ func (m Manager) Remove(ctx context.Context, opts RemoveOptions) error {
 		}
 	}
 
-	// Step 3: Delete REVIEW_RUNNER if it still holds the labels `add` wrote for this runner.
+	// Step 3: Delete only workflow settings that name the removed runner.
 	vars, err := m.GH.Variables(ctx, opts.Repo)
 	if err != nil {
 		return fmt.Errorf("read repository variables on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
 	}
-	if current, exists := vars["REVIEW_RUNNER"]; exists {
-		armJSON, _ := json.Marshal(RunnerLabels(runnerName, "arm64"))
-		x64JSON, _ := json.Marshal(RunnerLabels(runnerName, "amd64"))
-		if strings.TrimSpace(current) == string(armJSON) || strings.TrimSpace(current) == string(x64JSON) {
-			fmt.Fprintf(out, "%s Deleting REVIEW_RUNNER variable on %s...\n", st.Cyan("->"), opts.Repo)
-			if err := m.GH.DeleteVariable(ctx, opts.Repo, "REVIEW_RUNNER"); err != nil {
-				return fmt.Errorf("delete REVIEW_RUNNER on %s (re-run `gaffer runner remove %s` once fixed): %w", opts.Repo, opts.Repo, err)
+	for _, name := range []string{"REVIEW_RUNNER", "REVIEW_RETRY_RUNNER", "STEWARD_RUNNER", "DEPENDABOT_MERGE_RUNNER"} {
+		var labels []string
+		if json.Unmarshal([]byte(vars[name]), &labels) != nil {
+			continue
+		}
+		for _, label := range labels {
+			if !strings.EqualFold(label, runnerName) {
+				continue
 			}
+			fmt.Fprintf(out, "%s Deleting %s variable on %s...\n", st.Cyan("->"), name, opts.Repo)
+			if err := m.GH.DeleteVariable(ctx, opts.Repo, name); err != nil {
+				return fmt.Errorf("delete %s on %s (re-run `gaffer runner remove %s` once fixed): %w", name, opts.Repo, opts.Repo, err)
+			}
+			break
 		}
 	}
 

@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -24,7 +25,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	noSteward := fs.Bool("no-steward", false, "Skip weekly architecture steward module")
 	noDependabot := fs.Bool("no-dependabot", false, "Skip Dependabot grouped updates & auto-merge module")
 	ciUser := fs.String("ci-user", macos.DefaultCIUser, "Headless macOS runner user")
-	skipRunner := fs.Bool("skip-runner", false, "Skip macOS LaunchDaemon runner registration")
+	skipRunner := fs.Bool("skip-runner", false, "Skip macOS runner registration and workflow runner settings")
 	skipWorkflows := fs.Bool("skip-workflows", false, "Skip scaffolding .github/workflows/*")
 	localOnly := fs.Bool("local", false, "Write scaffolded workflows into --dir without opening a GitHub PR")
 	noPruneSchedule := fs.Bool("no-prune-schedule", false, "Do not auto-install the daily 04:30 disk prune LaunchDaemon")
@@ -44,7 +45,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	// Parse explicit --modules early so invalid names fail before any network/prompt work.
 	explicitModules := strings.TrimSpace(*modulesFlag) != ""
 	var modules []string
-	if !*skipWorkflows {
+	if !*skipWorkflows || explicitModules {
 		if explicitModules {
 			seen := map[string]bool{}
 			for _, part := range strings.Split(*modulesFlag, ",") {
@@ -330,25 +331,32 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	runnerAvailable := false
 	runnerAdded := false
 	if !isPublic && !*skipRunner {
-		alreadyOnline := false
-		var existingNames []string
-		if runners, rErr := client.Runners(ctx, repo); rErr == nil {
-			wantSpec := `["self-hosted","macOS","ARM64"]`
-			if vars, vErr := client.Variables(ctx, repo); vErr == nil {
-				if v := strings.TrimSpace(vars["REVIEW_RUNNER"]); v != "" {
-					wantSpec = v
-				}
-			}
-			if checkReviewRunnerMatch("REVIEW_RUNNER", wantSpec, runners) == nil {
-				alreadyOnline = true
-				for _, r := range runners {
-					if r.Status == "online" {
-						existingNames = append(existingNames, r.Name)
-					}
-				}
-			}
+		vars, err := client.Variables(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("read runner settings for %s: %w", repo, err)
 		}
-		if alreadyOnline {
+		wantSpec := `["self-hosted","macOS","ARM64"]`
+		hasReviewRunner := runsSelfHosted(vars["REVIEW_RUNNER"])
+		if hasReviewRunner {
+			wantSpec = vars["REVIEW_RUNNER"]
+		}
+		runners, err := client.Runners(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("list runners for %s: %w", repo, err)
+		}
+		_, repoName, _ := gh.ValidateRepo(repo)
+		// Prefer the repository-specific label when several Macs are registered.
+		labels, _ := json.Marshal([]string{"self-hosted", repoName + "-ci"})
+		if !hasReviewRunner && checkReviewRunnerMatch("runner", string(labels), runners) == nil {
+			wantSpec = string(labels)
+		}
+		if checkReviewRunnerMatch("runner", wantSpec, runners) == nil {
+			var existingNames []string
+			for _, r := range runners {
+				if r.Status == "online" {
+					existingNames = append(existingNames, r.Name)
+				}
+			}
 			runnerAvailable = true
 			fmt.Fprintf(a.Out, "  %s Self-hosted review runner already online on %s (%s)\n\n",
 				st.Green("✓"), repo, strings.Join(existingNames, ", "))
@@ -359,8 +367,10 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			}
 			if ok {
 				mgr := a.newManager()
+				setReviewRunner := false
 				if err := mgr.Add(ctx, macos.AddOptions{
 					Repo:            repo,
+					SetReviewRunner: &setReviewRunner,
 					CIUser:          *ciUser,
 					NoPruneSchedule: *noPruneSchedule,
 					DryRun:          *dryRun,
@@ -370,7 +380,39 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 				}
 				runnerAvailable = true
 				runnerAdded = true
+				labels, _ := json.Marshal(macos.RunnerLabels(repoName+"-ci", mgr.Arch))
+				wantSpec = string(labels)
 				fmt.Fprintln(a.Out)
+			}
+		}
+		if runnerAvailable {
+			var settings []string
+			detect := *skipWorkflows && !explicitModules
+			if hasReview || (detect && adopted["review"] != "") || (detect && len(adopted) == 0) {
+				settings = append(settings, "REVIEW_RUNNER")
+			}
+			if hasReview || (detect && adopted["review-retry"] != "") {
+				settings = append(settings, "REVIEW_RETRY_RUNNER")
+			}
+			if hasSteward || (detect && adopted["steward"] != "") {
+				settings = append(settings, "STEWARD_RUNNER")
+			}
+			if useGafferDependabotMerge || (detect && adopted["dependabot-merge"] != "") {
+				settings = append(settings, "DEPENDABOT_MERGE_RUNNER")
+			}
+			for _, name := range settings {
+				if vars[name] != "" {
+					// Repair stale self-hosted labels when replacing a runner.
+					if !runnerAdded || !runsSelfHosted(vars[name]) || checkReviewRunnerMatch(name, vars[name], runners) == nil {
+						continue
+					}
+				}
+				fmt.Fprintf(a.Out, "  %s %s=%s\n", st.Cyan("•"), name, wantSpec)
+				if !*dryRun {
+					if err := client.SetVariable(ctx, repo, name, wantSpec); err != nil {
+						return fmt.Errorf("set %s on %s: %w", name, repo, err)
+					}
+				}
 			}
 		}
 	}

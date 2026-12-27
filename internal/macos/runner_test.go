@@ -355,7 +355,7 @@ func TestRemoveDeletesMatchingReviewRunnerAndSurfacesErrors(t *testing.T) {
 	fx := &fakeExec{
 		outputs: map[string]string{
 			"gh api --method POST repos/meseer/fistful-api/actions/runners/remove-token --jq .token": "RM_TOK\n",
-			"gh variable list --repo meseer/fistful-api --json name,value":                           `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"fistful-api-ci\"]"}]`,
+			"gh variable list --repo meseer/fistful-api --json name,value":                           `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\",\"fistful-api-ci\"]"},{"name":"STEWARD_RUNNER","value":"[\"self-hosted\", \"fistful-api-ci\"]"},{"name":"DEPENDABOT_MERGE_RUNNER","value":"[\"self-hosted\",\"other-ci\"]"}]`,
 		},
 		dynamicOutput: func(k string) (string, error, bool) {
 			if k == "launchctl print system/gaffer.runner.fistful-api" {
@@ -384,6 +384,10 @@ func TestRemoveDeletesMatchingReviewRunnerAndSurfacesErrors(t *testing.T) {
 		if cmd == "sudo rm -f "+filepath.Join(dir, "gaffer.runner.fistful-api.plist") {
 			idxRmPlist = i
 		}
+	}
+	commands := strings.Join(fx.runs, "\n")
+	if !strings.Contains(commands, "gh variable delete STEWARD_RUNNER ") || strings.Contains(commands, "gh variable delete DEPENDABOT_MERGE_RUNNER ") {
+		t.Error("expected only matching workflow runner settings to be deleted")
 	}
 	if !deletedVar {
 		t.Fatalf("expected REVIEW_RUNNER to be deleted; runs:\n%s", strings.Join(fx.runs, "\n"))
