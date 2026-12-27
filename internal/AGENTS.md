@@ -25,7 +25,7 @@ and [`docs/standards.md`](../docs/standards.md) first.
   - Never treat EOF (`err != nil && line == ""`) as Yes — including `/dev/null`, which passes `ModeCharDevice` on Unix (`seen in #20 F2`).
   - Never launch a browser flow under `--yes` without `--dry-run` (`seen in #20 F1`).
   - Pass `ctx` through interactive secret readers so Ctrl-C cancels cleanly (`seen in #15 F3`).
-- **Clean-worktree scaffolding (`ORCH-2`):** `enable` and `onboard` auto-PR inside a detached temporary `git worktree` off `origin/<default-branch>`, drop `.gitignore`d files via `git check-ignore --stdin -z` before staging, and reuse an existing open PR on `gaffer/enable-<modules>` instead of opening duplicates (`seen in #18 F1–F2`).
+- **Clean-worktree scaffolding (`ORCH-2`):** `enable` and `onboard` auto-PR inside a detached temporary `git worktree` off `origin/<default-branch>`, drop `.gitignore`d files via `git check-ignore --stdin -z` before staging, and reuse an existing open PR on `gaffer/enable-<modules>` instead of opening duplicates (`seen in #18 F1–F2`). A replaced workflow's references are updated in the same PR (`replaced_refs.go`).
 - **Secret & App hygiene (`SEC-3`, `SEC-5`):**
   - Explain every `sudo` command before invoking it; pass passwords/tokens via stdin, never argv.
   - Mask `sk-ant-oat01-...` tokens before writing to terminal scrollback.

@@ -837,6 +837,8 @@ func TestOnboardCustomDependabotWorkflowDiffReplaceAndKeep(t *testing.T) {
 			".github/dependabot.yml":                      "version: 2\nupdates: []\n",
 			"AGENTS.md":                                   "# Agents\n",
 			"CLAUDE.md":                                   "@AGENTS.md\n",
+			// A guard test that names every workflow, as monarch-uploader has.
+			"guard.test.js": "expect(files).toContain('.github/workflows/dependabot-auto-merge.yml');\n",
 		}
 		for rel, body := range files {
 			if err := os.WriteFile(filepath.Join(work, rel), []byte(body), 0o644); err != nil {
@@ -888,6 +890,16 @@ func TestOnboardCustomDependabotWorkflowDiffReplaceAndKeep(t *testing.T) {
 		}
 		if strings.Contains(string(depContent), "Dependabot Auto-Merge") || !strings.Contains(string(depContent), "[Review, CI]") {
 			t.Errorf("dependabot-merge.yml should watch [Review, CI] only:\n%s", string(depContent))
+		}
+		guard, err := exec.Command("git", "-C", bare, "show", "refs/heads/gaffer/enable-review-steward-dependabot:guard.test.js").CombinedOutput()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "expect(files).toContain('.github/workflows/dependabot-merge.yml');\n"; string(guard) != want {
+			t.Errorf("the PR should point the guard test at the new workflow, got:\n%s", string(guard))
+		}
+		if calls := strings.Join(hx.ghCalls, "\n"); !strings.Contains(calls, "### Updated references") || !strings.Contains(calls, "- `guard.test.js`") {
+			t.Errorf("the PR description should list the updated reference:\n%s", calls)
 		}
 	})
 

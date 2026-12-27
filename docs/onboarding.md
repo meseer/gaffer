@@ -78,7 +78,8 @@ PR so the onboarding PR's very first review run already has everything ready:
 2. **Decisions & interactive auth (single-keypress prompts only when needed):**
    - **Existing custom Dependabot auto-merge workflow:** Detects workflows such as
      `dependabot-auto-merge.yml` and lets you **`[R]` Replace with gaffer** (removes the
-     old file in the same PR), **`[k]` Keep current** (skips the merge App), or
+     old file in the same PR and points tests, docs, and scripts that name its path at the
+     new one; the PR lists ambiguous mentions to check by hand), **`[k]` Keep current** (skips the merge App), or
      **`[c]` Compare with AI** (plain-English comparison via local `claude`/`agy` or a
      built-in summary).
    - **Headless Mac LaunchDaemon runner (private repos):** Skipped automatically if a

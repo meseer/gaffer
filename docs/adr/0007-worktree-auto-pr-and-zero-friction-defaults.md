@@ -42,6 +42,11 @@ friction points:
     Dependabot auto-merge workflow already exists (while keeping multi-job CI workflows
     intact). Never launches browsers or deletes custom workflows under `--yes`, and
     treats EOF/`/dev/null` as No.
+  - *(Amended:)* Replacing a custom workflow also updates the repository's references to it.
+    `meseer/monarch-uploader#369` was red on arrival because a guard test named the deleted
+    file. Only `workflows/<file>` is rewritten, in tracked text files; bare file names (which
+    can mean `.github/dependabot.yml`) and triggers on the old workflow name are listed in the
+    PR under "Check by hand". Changelogs are left alone.
 - **Merge-ready Dependabot generation:**
   - `DetectWorkflowNames` parses the `on:` block (handling quoted `"on":`/`'on':` and
     column-0 lists) and includes only workflows triggered by `pull_request`,
