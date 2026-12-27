@@ -88,7 +88,7 @@ class ClaudeExecutionMode(unittest.TestCase):
             self.assertEqual(self.mode(script, "self-hosted", token=True, same_repo=False), "action")
 
     @unittest.skipUnless(shutil.which("jq", path="/usr/bin:/bin"), "needs jq")
-    def test_direct_run_gets_the_token_and_an_empty_one_is_unset(self):
+    def test_direct_run_prefers_the_runner_login_then_the_secret(self):
         for rel, step, ctx in (
             ("actions/review-claude/action.yml", "Run local Claude Code review", ".review-context"),
             ("actions/steward-claude/action.yml", "Run local Claude Code steward", ".steward-context"),
@@ -100,16 +100,26 @@ class ClaudeExecutionMode(unittest.TestCase):
             os.makedirs(schema)
             with open(os.path.join(schema, "schema.json"), "w") as f:
                 f.write("{}")
+            home = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, home)
+            self.fake = os.path.join(home, ".local", "bin", "claude")
+            os.makedirs(os.path.dirname(self.fake))
             self.install_claude('echo "${CLAUDE_CODE_OAUTH_TOKEN-UNSET}" > "$HOME/seen"')
-            for token, want in (("tok-123", "tok-123"), ("", "UNSET")):
-                self.run_script(script, CLAUDE_CODE_OAUTH_TOKEN=token, MODEL="m", EFFORT="e", TURNS="1",
-                                NUMBER="1", HEAD="h", ROUND="1", TIER="t", REPO="o/r", GATE_SETTINGS="s",
-                                GITHUB_ACTION_PATH=os.path.join(ROOT, os.path.dirname(rel)))
-                with open(os.path.join(self.tmp, "seen")) as f:
+            token_file = os.path.join(home, ".config", "gaffer", "claude-oauth-token")
+            for secret, stored, want in (("secret", "", "secret"), ("", "", "UNSET"),
+                                         ("secret", "file", "file"), ("", "file", "file")):
+                if stored:
+                    os.makedirs(os.path.dirname(token_file), exist_ok=True)
+                    with open(token_file, "w") as f:
+                        f.write(stored + "\n")
+                proc = self.run_script(
+                    script, HOME=home, CLAUDE_CODE_OAUTH_TOKEN=secret, MODEL="m", EFFORT="e", TURNS="1",
+                    NUMBER="1", HEAD="h", ROUND="1", TIER="t", REPO="o/r", GATE_SETTINGS="s",
+                    GITHUB_ACTION_PATH=os.path.join(ROOT, os.path.dirname(rel)))
+                with open(os.path.join(home, "seen")) as f:
                     self.assertEqual(f.read().strip(), want, rel)
-                # git clean in the step removes the fake CLI's untracked home; restore it.
-                os.makedirs(os.path.dirname(self.fake), exist_ok=True)
-                self.install_claude('echo "${CLAUDE_CODE_OAUTH_TOKEN-UNSET}" > "$HOME/seen"')
+                if stored:
+                    self.assertIn("::add-mask::file", proc.stdout)
 
 
 class WorkflowContracts(unittest.TestCase):

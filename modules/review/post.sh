@@ -99,7 +99,7 @@ if [ -z "${RESULT:-}" ] || ! jq -e '(.verdict | type) == "string" and (.findings
       next_step="Configure \`CLAUDE_CODE_OAUTH_TOKEN\` (run \`gaffer auth claude $repo\` or \`gh secret set CLAUDE_CODE_OAUTH_TOKEN -R $repo\`), then re-run the workflow."
       ;;
     *"claude=not logged in"*)
-      next_step="\`CLAUDE_CODE_OAUTH_TOKEN\` is missing, expired or revoked. Set a new one (\`gaffer auth claude $repo\`), then re-run the workflow."
+      next_step="The Claude login is missing, expired or revoked. Run \`gaffer auth claude\` on the runner's Mac (or \`gaffer auth claude $repo\` for a repository secret), then re-run the workflow."
       ;;
   esac
   printf '<!-- %s-failed -->\n\n%s\n\n%s\n%s\n' "$marker" \

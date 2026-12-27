@@ -17,6 +17,7 @@ import (
 	"github.com/meseer/gaffer/internal/executil"
 	"github.com/meseer/gaffer/internal/gh"
 	"github.com/meseer/gaffer/internal/ghapp"
+	"github.com/meseer/gaffer/internal/macos"
 	"github.com/meseer/gaffer/internal/term"
 )
 
@@ -55,6 +56,8 @@ func (a *App) runAuth(ctx context.Context, args []string) error {
 		return a.runAuthApp(ctx, args[1:])
 	case "claude":
 		return a.runAuthClaude(ctx, args[1:])
+	case "agy", "codex":
+		return a.runAuthRunnerLogin(ctx, args[0], args[1:])
 	case "dependabot":
 		return a.runAuthDependabot(ctx, args[1:])
 	case "help", "--help", "-h":
@@ -62,7 +65,7 @@ func (a *App) runAuth(ctx context.Context, args []string) error {
 		return nil
 	default:
 		a.printAuthUsage()
-		return fmt.Errorf("unknown auth provider %q (available: app, claude, dependabot)", args[0])
+		return fmt.Errorf("unknown auth provider %q (available: app, agy, claude, codex, dependabot)", args[0])
 	}
 }
 
@@ -71,8 +74,11 @@ func (a *App) printAuthUsage() {
 
 Usage:
   gaffer auth app [flags] [owner/repo]          1-click per-account gaffer[bot] review App (saved in Keychain, reused across repos)
-  gaffer auth claude [flags] [owner/repo]       Run 'claude setup-token' and store CLAUDE_CODE_OAUTH_TOKEN, which signs in
-                                                unattended Claude reviews on self-hosted and GitHub-hosted runners
+  gaffer auth agy                               Log the runner user in to Antigravity (once per Mac)
+  gaffer auth claude                            Log the runner user in to Claude (once per Mac)
+  gaffer auth codex                             Log the runner user in to Codex (once per Mac)
+  gaffer auth claude <owner/repo>               Store CLAUDE_CODE_OAUTH_TOKEN as a repository secret instead, for
+                                                GitHub-hosted runners such as public repos
                                                 (auto-mirrors to Dependabot secrets when dependabot.yml exists)
   gaffer auth dependabot [flags] [owner/repo]   1-click per-repo Dependabot merge App (or --pat for pre-filled PAT)
 `)
@@ -271,6 +277,7 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("auth claude", flag.ContinueOnError)
 	fs.SetOutput(a.Err)
 	dir := fs.String("dir", ".", "Repository directory used to detect owner/repo")
+	ciUser := fs.String("ci-user", macos.DefaultCIUser, "macOS runner user to log in (without owner/repo)")
 	fromStdin := fs.Bool("stdin", false, "Read CLAUDE_CODE_OAUTH_TOKEN directly from stdin without launching a browser")
 	forceDependabot := fs.Bool("dependabot", false, "Also mirror token to Dependabot secrets (auto-enabled when .github/dependabot.yml exists)")
 	noDependabot := fs.Bool("no-dependabot", false, "Do not mirror token to Dependabot secrets (Actions secrets only)")
@@ -280,6 +287,16 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 	}
 	if *forceDependabot && *noDependabot {
 		return fmt.Errorf("cannot pass both --dependabot and --no-dependabot")
+	}
+	// Without a repository, set up the runner's own login. Repository-only flags imply a repository.
+	forRepo := len(fs.Args()) > 0 || *forceDependabot || *noDependabot
+	fs.Visit(func(f *flag.Flag) { forRepo = forRepo || f.Name == "dir" })
+	if !forRepo {
+		login, _ := macos.FindReviewerLogin("claude")
+		return a.newManager().SetupLogin(ctx, login, macos.LoginOptions{
+			CIUser: *ciUser, Force: true, DryRun: *dryRun, In: a.In, Out: a.Out,
+			Token: func() (string, error) { return a.claudeToken(ctx, *fromStdin) },
+		})
 	}
 	repo, err := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if err != nil {
@@ -306,22 +323,46 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 		return nil
 	}
 
+	token, err := a.claudeToken(ctx, *fromStdin)
+	if err != nil {
+		return err
+	}
+
+	fmt.Fprintf(a.Out, "\n%s Storing %s on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
+	if err := client.SetSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
+		return fmt.Errorf("set %s on %s: %w", claudeOAuthSecretName, repo, err)
+	}
+	if mirrorDependabot {
+		fmt.Fprintf(a.Out, "%s Mirroring %s to Dependabot secrets on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
+		if err := client.SetDependabotSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
+			return fmt.Errorf("stored %s in Actions secrets, but mirroring to Dependabot secrets failed (pass --no-dependabot to skip): %w", claudeOAuthSecretName, err)
+		}
+		fmt.Fprintf(a.Out, "%s Configured %s on %s (Actions + Dependabot)\n", st.Green("✓"), claudeOAuthSecretName, repo)
+		return nil
+	}
+	fmt.Fprintf(a.Out, "%s Configured %s on %s\n", st.Green("✓"), claudeOAuthSecretName, repo)
+	return nil
+}
+
+// claudeToken returns a long-lived Claude OAuth token from stdin or `claude setup-token`.
+func (a *App) claudeToken(ctx context.Context, fromStdin bool) (string, error) {
+	st := term.ForWriter(a.Out)
 	var token string
-	if *fromStdin {
+	if fromStdin {
 		raw, err := io.ReadAll(a.In)
 		if err != nil {
-			return fmt.Errorf("read token from stdin: %w", err)
+			return "", fmt.Errorf("read token from stdin: %w", err)
 		}
 		token = extractClaudeOAuthToken(string(raw))
 		if token == "" {
-			return fmt.Errorf("no valid Claude OAuth token (sk-ant-oat01-...) found on stdin")
+			return "", fmt.Errorf("no valid Claude OAuth token (sk-ant-oat01-...) found on stdin")
 		}
 	} else {
 		if _, err := a.Exec.LookPath("claude"); err != nil {
-			return fmt.Errorf("'claude' CLI not found on PATH; install Claude Code first or pass a token via --stdin")
+			return "", fmt.Errorf("'claude' CLI not found on PATH; install Claude Code first or pass a token via --stdin")
 		}
 		fmt.Fprintf(a.Out, "%s Opening Claude Code OAuth setup in your browser (%s)...\n", st.Cyan("->"), st.Bold("claude setup-token"))
-		fmt.Fprintf(a.Out, "   %s\n\n", st.Dim("Approve in the browser; gaffer will pipe the token straight to gh secret set "+claudeOAuthSecretName+" --repo "+repo))
+		fmt.Fprintf(a.Out, "   %s\n\n", st.Dim("Approve in the browser; gaffer captures the token and never prints it."))
 
 		var captured bytes.Buffer
 		maskedOut := newTokenMaskWriter(a.Out)
@@ -343,7 +384,7 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 		}
 		maskedOut.Flush()
 		if runErr != nil {
-			return fmt.Errorf("claude setup-token failed: %w", runErr)
+			return "", fmt.Errorf("claude setup-token failed: %w", runErr)
 		}
 
 		token = extractClaudeOAuthToken(captured.String())
@@ -352,29 +393,36 @@ func (a *App) runAuthClaude(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.Out, "Paste the sk-ant-oat01-... token (or press Enter to cancel): ")
 			line, readErr := readSecretLine(ctx, a.In, a.Out)
 			if readErr != nil {
-				return readErr
+				return "", readErr
 			}
 			token = extractClaudeOAuthToken(line)
 			if token == "" {
-				return fmt.Errorf("cancelled: no valid Claude OAuth token (sk-ant-oat01-...) provided")
+				return "", fmt.Errorf("cancelled: no valid Claude OAuth token (sk-ant-oat01-...) provided")
 			}
 		}
 	}
+	return token, nil
+}
 
-	fmt.Fprintf(a.Out, "\n%s Storing %s on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
-	if err := client.SetSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
-		return fmt.Errorf("set %s on %s: %w", claudeOAuthSecretName, repo, err)
+// runAuthRunnerLogin handles providers that only have a per-Mac runner login (agy, codex).
+func (a *App) runAuthRunnerLogin(ctx context.Context, name string, args []string) error {
+	fs := flag.NewFlagSet("auth "+name, flag.ContinueOnError)
+	fs.SetOutput(a.Err)
+	ciUser := fs.String("ci-user", macos.DefaultCIUser, "macOS runner user to log in")
+	dryRun := fs.Bool("dry-run", false, "Show planned actions without logging in")
+	if err := parseFlagsAnyOrder(fs, args); err != nil {
+		return err
 	}
-	if mirrorDependabot {
-		fmt.Fprintf(a.Out, "%s Mirroring %s to Dependabot secrets on %s...\n", st.Cyan("->"), claudeOAuthSecretName, repo)
-		if err := client.SetDependabotSecret(ctx, repo, claudeOAuthSecretName, token); err != nil {
-			return fmt.Errorf("stored %s in Actions secrets, but mirroring to Dependabot secrets failed (pass --no-dependabot to skip): %w", claudeOAuthSecretName, err)
-		}
-		fmt.Fprintf(a.Out, "%s Configured %s on %s (Actions + Dependabot)\n", st.Green("✓"), claudeOAuthSecretName, repo)
-		return nil
+	if len(fs.Args()) > 0 {
+		return fmt.Errorf("gaffer auth %s applies to every runner on this Mac; do not pass a repository", name)
 	}
-	fmt.Fprintf(a.Out, "%s Configured %s on %s\n", st.Green("✓"), claudeOAuthSecretName, repo)
-	return nil
+	login, ok := macos.FindReviewerLogin(name)
+	if !ok {
+		return fmt.Errorf("unknown reviewer %q", name)
+	}
+	return a.newManager().SetupLogin(ctx, login, macos.LoginOptions{
+		CIUser: *ciUser, Force: true, DryRun: *dryRun, In: a.In, Out: a.Out,
+	})
 }
 
 func (a *App) runAuthDependabot(ctx context.Context, args []string) error {

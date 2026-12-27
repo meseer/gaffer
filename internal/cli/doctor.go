@@ -146,9 +146,11 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 	repo, repoErr := a.resolveRepoFromDir(ctx, *dir, fs.Args())
 	if repoErr == nil && repo != "" {
 		fmt.Fprintf(a.Out, "\n%s\n", st.Bold("Repository: "+repo))
+		isPrivate := false
 		if info, err := client.Repo(ctx, repo); err != nil {
 			check("repo access", err, "")
 		} else {
+			isPrivate = info.Private
 			vis := "private"
 			if !info.Private {
 				vis = "public"
@@ -189,6 +191,31 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 			}
 		}
 
+		if isPrivate && len(repoRunners) > 0 {
+			var found, missing, unknown []string
+			for _, l := range macos.ReviewerLogins {
+				present, known := mgr.LoginStatus(ctx, *ciUser, l)
+				switch {
+				case present:
+					found = append(found, l.Name)
+				case !known:
+					unknown = append(unknown, l.Name)
+				case !l.OptIn:
+					missing = append(missing, "gaffer auth "+l.Name)
+				}
+			}
+			name := "reviewer logins (" + *ciUser + ")"
+			if len(found) > 0 {
+				check(name, nil, strings.Join(found, ", "))
+			}
+			if len(missing) > 0 {
+				warn(name, "missing; run: "+strings.Join(missing, ", "))
+			}
+			if len(unknown) > 0 {
+				warn(name, "could not check without sudo: "+strings.Join(unknown, ", "))
+			}
+		}
+
 		if secrets, err := client.SecretNames(ctx, repo); err == nil {
 			hasDependabot := repoHasDependabot(ctx, client, *dir, repo)
 			depSecrets, depErr := client.DependabotSecretNames(ctx, repo)
@@ -211,7 +238,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 						warn("  + dependabot secret", "not set (Dependabot PRs won't get Claude Actions reviews; run `gaffer auth claude --dependabot "+repo+"`)")
 					}
 				}
-			} else {
+			} else if !isPrivate || len(repoRunners) == 0 {
 				warn(claudeOAuthSecretName, "not set; unattended Claude reviews cannot sign in (run `gaffer auth claude "+repo+"`)")
 			}
 

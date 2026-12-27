@@ -328,16 +328,16 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			}
 		}
 
-		// 4c. CLAUDE_CODE_OAUTH_TOKEN signs in unattended Claude reviews wherever they run
-		// (REVIEW_RUNNER decides where), so offer it by default on every repo.
-		if !secrets[claudeOAuthSecretName] {
-			where := "GitHub-hosted runners"
-			if runnerAvailable && !isPublic {
-				where = "your self-hosted runner"
+		// 4c. Reviewer logins: files on the Mac for a self-hosted runner, else the
+		// CLAUDE_CODE_OAUTH_TOKEN secret, the only credential a GitHub-hosted runner can get.
+		if runnerAvailable && !isPublic {
+			if err := a.onboardRunnerLogins(ctx, *ciUser, *yes, *dryRun, confirm); err != nil {
+				return err
 			}
+		} else if !secrets[claudeOAuthSecretName] {
 			tokenCmd := "gaffer auth claude " + repo
 			fmt.Fprintf(a.Out, "%s 4c. %s is not set on %s.\n", st.Yellow("!"), claudeOAuthSecretName, repo)
-			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Unattended Claude reviews on "+where+" sign in to your Claude subscription with this token."))
+			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Claude reviews on GitHub-hosted runners sign in to your Claude subscription with this token."))
 			if *dryRun {
 				fmt.Fprintf(a.Out, "%s Would offer to run: %s\n", st.Dim("[dry-run]"), tokenCmd)
 			} else if *yes {
@@ -372,4 +372,54 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 
 	fmt.Fprintf(a.Out, "%s\n", st.Bold("=== Running doctor check ==="))
 	return a.runDoctor(ctx, []string{"--dir", *dir, "--ci-user", *ciUser, repo})
+}
+
+// onboardRunnerLogins checks every reviewer login on this Mac and offers to set up missing ones.
+// Only context cancellation is returned as an error; a failed login never aborts onboarding.
+func (a *App) onboardRunnerLogins(ctx context.Context, ciUser string, yes, dryRun bool, confirm func(string, bool) bool) error {
+	st := term.ForWriter(a.Out)
+	fmt.Fprintf(a.Out, "%s\n", st.Bold("4c. Reviewer logins for "+ciUser+" (once per Mac, shared by all its runners)"))
+	defer fmt.Fprintln(a.Out)
+	if _, err := a.Exec.Output(ctx, "id", ciUser); err != nil {
+		fmt.Fprintf(a.Out, "%s User %q is not on this Mac. On the runner's Mac, run: gaffer auth agy, gaffer auth claude\n", st.Yellow("!"), ciUser)
+		return nil
+	}
+	mgr := a.newManager()
+	for _, l := range macos.ReviewerLogins {
+		present, known := mgr.LoginStatus(ctx, ciUser, l)
+		if present {
+			fmt.Fprintf(a.Out, "%s %s login found\n", st.Green("✓"), l.Label)
+			continue
+		}
+		cmd := "gaffer auth " + l.Name
+		if ciUser != macos.DefaultCIUser {
+			cmd += " --ci-user " + ciUser
+		}
+		if yes || dryRun {
+			// Logins need a browser, so never start one unattended.
+			state := "not set up"
+			if !known {
+				state = "not checked (needs sudo)"
+			}
+			fmt.Fprintf(a.Out, "%s %s login %s. Run interactively: %s\n", st.Yellow("!"), l.Label, state, cmd)
+			continue
+		}
+		question := "   Log in to " + l.Label + " now?"
+		if l.OptIn {
+			question = "   Log in to " + l.Label + " now (only needed if you enable it as a reviewer)?"
+		}
+		if !confirm(question, !l.OptIn) {
+			continue
+		}
+		if err := mgr.SetupLogin(ctx, l, macos.LoginOptions{
+			CIUser: ciUser, In: a.In, Out: a.Out,
+			Token: func() (string, error) { return a.claudeToken(ctx, false) },
+		}); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			fmt.Fprintf(a.Out, "%s %v. Re-run later: %s\n", st.Yellow("!"), err, cmd)
+		}
+	}
+	return nil
 }

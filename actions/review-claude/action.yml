@@ -17,7 +17,7 @@ inputs:
   tier:
     required: true
   claude_code_oauth_token:
-    description: Claude Code OAuth token, used in both modes; if empty on a same-repo self-hosted runner, uses the runner user's own `claude` login if there is one
+    description: Claude Code OAuth token for GitHub-hosted runners; self-hosted runners prefer the login stored by `gaffer auth claude`
     required: false
     default: ''
   github_token:
@@ -182,8 +182,16 @@ runs:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude_code_oauth_token }}
       run: |
         set -euo pipefail
-        # An empty token must not hide the runner user's own login.
-        [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+        # Like agy and codex, Claude signs in from a file only the runner user can read
+        # (`gaffer auth claude`). The repository secret is the fallback.
+        token_file="$HOME/.config/gaffer/claude-oauth-token"
+        if [ -s "$token_file" ]; then
+          CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '[:space:]' < "$token_file")
+          echo "::add-mask::$CLAUDE_CODE_OAUTH_TOKEN"
+          export CLAUDE_CODE_OAUTH_TOKEN
+        elif [ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then
+          unset CLAUDE_CODE_OAUTH_TOKEN
+        fi
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
         file="$RUNNER_TEMP/claude-local-output.json"
         err="$RUNNER_TEMP/claude-local-stderr.txt"
