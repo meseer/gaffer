@@ -1,5 +1,5 @@
 name: Gaffer Steward with Claude
-description: Run a read-only weekly architecture steward analysis using Claude Code (via OAuth token in GitHub Actions or native local `claude` CLI on a self-hosted runner).
+description: Run a read-only weekly architecture steward analysis using Claude Code (directly with the `claude` CLI on a self-hosted runner, or via claude-code-action on a GitHub-hosted runner).
 
 inputs:
   model:
@@ -9,7 +9,7 @@ inputs:
   turns:
     required: true
   claude_code_oauth_token:
-    description: Optional Claude Code OAuth token; if empty on a self-hosted runner, uses the runner's local `claude` login
+    description: Claude Code OAuth token, used in both modes; if empty on a self-hosted runner, uses the runner user's own `claude` login if there is one
     required: false
     default: ''
   github_token:
@@ -42,10 +42,12 @@ runs:
         HAS_TOKEN: ${{ inputs.claude_code_oauth_token != '' }}
       run: |
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-        if [ "$HAS_TOKEN" = "true" ]; then
-          echo "mode=action" >> "$GITHUB_OUTPUT"
-        elif [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+        # Self-hosted runners run the claude CLI directly, like agy and codex. The Action is
+        # for GitHub-hosted runners, or a self-hosted runner without the CLI installed.
+        if [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
           echo "mode=local" >> "$GITHUB_OUTPUT"
+        elif [ "$HAS_TOKEN" = "true" ]; then
+          echo "mode=action" >> "$GITHUB_OUTPUT"
         else
           echo "mode=skip" >> "$GITHUB_OUTPUT"
           echo "reason=no token" >> "$GITHUB_OUTPUT"
@@ -150,8 +152,11 @@ runs:
         TURNS: ${{ inputs.turns }}
         REPO: ${{ github.repository }}
         GATE_SETTINGS: ${{ steps.gate.outputs.settings }}
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude_code_oauth_token }}
       run: |
         set -euo pipefail
+        # An empty token must not hide the runner user's own login.
+        [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || unset CLAUDE_CODE_OAUTH_TOKEN
         export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
         file="$RUNNER_TEMP/claude-steward-local-output.json"
         err="$RUNNER_TEMP/claude-steward-local-stderr.txt"

@@ -4,8 +4,13 @@
 from __future__ import annotations
 
 import ast
+import itertools
 import os
 import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
 import unittest
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -14,6 +19,97 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..")
 def read(rel: str) -> str:
     with open(os.path.join(ROOT, rel)) as f:
         return f.read()
+
+
+def run_blocks(rel: str, step: str) -> list[str]:
+    """Return the `run: |` script of every step called `step` in a workflow or action."""
+    blocks = []
+    lines = read(rel).splitlines()
+    for i, line in enumerate(lines):
+        if line.strip() != f"- name: {step}":
+            continue
+        j = next(k for k in range(i, len(lines)) if lines[k].strip() == "run: |")
+        indent = len(lines[j]) - len(lines[j].lstrip())
+        body = itertools.takewhile(
+            lambda l: not l.strip() or len(l) - len(l.lstrip()) > indent, lines[j + 1:])
+        blocks.append(textwrap.dedent("\n".join(body)))
+    return blocks
+
+
+class ClaudeExecutionMode(unittest.TestCase):
+    """Runs the real step scripts with a fake `claude` on PATH."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.fake = os.path.join(self.tmp, ".local", "bin", "claude")
+        os.makedirs(os.path.dirname(self.fake))
+
+    def install_claude(self, body: str = "exit 0"):
+        with open(self.fake, "w") as f:
+            f.write(f"#!/bin/bash\n{body}\n")
+        os.chmod(self.fake, 0o755)
+
+    def run_script(self, script: str, **env) -> subprocess.CompletedProcess:
+        # Hide a real Homebrew claude on the developer's machine.
+        script = script.replace("/opt/homebrew/bin:", "")
+        base = {"HOME": self.tmp, "PATH": "/usr/bin:/bin", "RUNNER_TEMP": self.tmp,
+                "GITHUB_OUTPUT": os.path.join(self.tmp, "out"),
+                "GITHUB_STEP_SUMMARY": os.path.join(self.tmp, "summary")}
+        return subprocess.run(["bash", "-c", script], cwd=self.tmp, env={**base, **env},
+                              capture_output=True, text=True, timeout=30)
+
+    def mode(self, script: str, runner: str, token: bool, same_repo: bool = True) -> str:
+        out = os.path.join(self.tmp, "out")
+        open(out, "w").close()
+        proc = self.run_script(script, RUNNER_ENVIRONMENT=runner, HAS_TOKEN=str(token).lower(),
+                               SAME_REPO=str(same_repo).lower(), EVENT_NAME="pull_request", ACTOR="me")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(out) as f:
+            return dict(l.split("=", 1) for l in f.read().splitlines())["mode"]
+
+    def test_self_hosted_runs_claude_directly_and_hosted_uses_the_action(self):
+        reviews = (run_blocks("actions/review-claude/action.yml", "Choose Claude execution mode")
+                   + run_blocks(".github/workflows/review.yml", "Check Claude availability"))
+        stewards = (run_blocks("actions/steward-claude/action.yml", "Choose Claude execution mode")
+                    + run_blocks(".github/workflows/steward.yml", "Check Claude availability"))
+        self.assertEqual((len(reviews), len(stewards)), (3, 2))
+        for script in reviews + stewards:
+            if os.path.exists(self.fake):
+                os.remove(self.fake)
+            self.assertEqual(self.mode(script, "self-hosted", token=True), "action")
+            self.assertEqual(self.mode(script, "self-hosted", token=False), "skip")
+            self.install_claude()
+            self.assertEqual(self.mode(script, "self-hosted", token=True), "local")
+            self.assertEqual(self.mode(script, "self-hosted", token=False), "local")
+            self.assertEqual(self.mode(script, "github-hosted", token=True), "action")
+            self.assertEqual(self.mode(script, "github-hosted", token=False), "skip")
+        for script in reviews:
+            self.assertEqual(self.mode(script, "self-hosted", token=True, same_repo=False), "action")
+
+    @unittest.skipUnless(shutil.which("jq", path="/usr/bin:/bin"), "needs jq")
+    def test_direct_run_gets_the_token_and_an_empty_one_is_unset(self):
+        for rel, step, ctx in (
+            ("actions/review-claude/action.yml", "Run local Claude Code review", ".review-context"),
+            ("actions/steward-claude/action.yml", "Run local Claude Code steward", ".steward-context"),
+        ):
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude_code_oauth_token }}", read(rel))
+            (script,) = run_blocks(rel, step)
+            subprocess.run(["git", "init", "-q", self.tmp], check=True)
+            schema = os.path.join(self.tmp, ctx, "config", ".gaffer")
+            os.makedirs(schema)
+            with open(os.path.join(schema, "schema.json"), "w") as f:
+                f.write("{}")
+            self.install_claude('echo "${CLAUDE_CODE_OAUTH_TOKEN-UNSET}" > "$HOME/seen"')
+            for token, want in (("tok-123", "tok-123"), ("", "UNSET")):
+                self.run_script(script, CLAUDE_CODE_OAUTH_TOKEN=token, MODEL="m", EFFORT="e", TURNS="1",
+                                NUMBER="1", HEAD="h", ROUND="1", TIER="t", REPO="o/r", GATE_SETTINGS="s",
+                                GITHUB_ACTION_PATH=os.path.join(ROOT, os.path.dirname(rel)))
+                with open(os.path.join(self.tmp, "seen")) as f:
+                    self.assertEqual(f.read().strip(), want, rel)
+                # git clean in the step removes the fake CLI's untracked home; restore it.
+                os.makedirs(os.path.dirname(self.fake), exist_ok=True)
+                self.install_claude('echo "${CLAUDE_CODE_OAUTH_TOKEN-UNSET}" > "$HOME/seen"')
 
 
 class WorkflowContracts(unittest.TestCase):

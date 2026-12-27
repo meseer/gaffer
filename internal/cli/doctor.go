@@ -212,7 +212,7 @@ func (a *App) runDoctor(ctx context.Context, args []string) error {
 					}
 				}
 			} else {
-				warn(claudeOAuthSecretName, "not set (uses local runner 'claude' login if present, or run `gaffer auth claude "+repo+"`)")
+				warn(claudeOAuthSecretName, "not set; unattended Claude reviews cannot sign in (run `gaffer auth claude "+repo+"`)")
 			}
 
 			hasDepMerge := secrets[dependabotMergeSecretName] || (depErr == nil && depSecrets[dependabotMergeSecretName])

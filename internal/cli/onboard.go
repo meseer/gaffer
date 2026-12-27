@@ -328,24 +328,32 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			}
 		}
 
-		// 4c. Optional CLAUDE_CODE_OAUTH_TOKEN (defaults Yes on public repos without a self-hosted runner).
+		// 4c. CLAUDE_CODE_OAUTH_TOKEN signs in unattended Claude reviews wherever they run
+		// (REVIEW_RUNNER decides where), so offer it by default on every repo.
 		if !secrets[claudeOAuthSecretName] {
-			fmt.Fprintf(a.Out, "%s 4c. %s is not set on %s.\n", st.Yellow("!"), claudeOAuthSecretName, repo)
-			if isPublic || !runnerAvailable {
-				fmt.Fprintf(a.Out, "   %s\n", st.Dim("Required for GitHub-hosted Claude Actions reviews (run `gaffer auth claude "+repo+"`)."))
-			} else {
-				fmt.Fprintf(a.Out, "   %s\n", st.Dim("Private repos on a Mac runner with local 'claude' login work with zero secrets."))
-				fmt.Fprintf(a.Out, "   %s\n", st.Dim("For GitHub-hosted Claude Actions fallback, run: gaffer auth claude "+repo))
+			where := "GitHub-hosted runners"
+			if runnerAvailable && !isPublic {
+				where = "your self-hosted runner"
 			}
-			defaultAuthClaude := isPublic
-			if !*dryRun && !*yes && confirm("   Run 'gaffer auth claude "+repo+"' now?", defaultAuthClaude) {
+			tokenCmd := "gaffer auth claude " + repo
+			fmt.Fprintf(a.Out, "%s 4c. %s is not set on %s.\n", st.Yellow("!"), claudeOAuthSecretName, repo)
+			fmt.Fprintf(a.Out, "   %s\n", st.Dim("Unattended Claude reviews on "+where+" sign in to your Claude subscription with this token."))
+			if *dryRun {
+				fmt.Fprintf(a.Out, "%s Would offer to run: %s\n", st.Dim("[dry-run]"), tokenCmd)
+			} else if *yes {
+				// --yes is unattended; never block waiting for a browser login.
+				fmt.Fprintf(a.Out, "   Run interactively: %s\n", tokenCmd)
+			} else if confirm("   Create a Claude token in your browser and store it on "+repo+" now?", true) {
 				claudeArgs := []string{"--dir", *dir}
 				if wantDependabotSecrets {
 					claudeArgs = append(claudeArgs, "--dependabot")
 				}
 				claudeArgs = append(claudeArgs, repo)
 				if err := a.runAuthClaude(ctx, claudeArgs); err != nil {
-					return err
+					if ctx.Err() != nil {
+						return err
+					}
+					fmt.Fprintf(a.Out, "%s Claude token setup did not complete (%v). Re-run later: %s\n", st.Yellow("!"), err, tokenCmd)
 				}
 			}
 			fmt.Fprintln(a.Out)

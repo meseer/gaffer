@@ -32,7 +32,7 @@ Guided single-command interactive onboarding with sensible defaults and zero dup
 1. Lets you choose modules (`review`, `steward`, `dependabot` — all default Yes) and opens **one single PR** from a clean temporary worktree (leaving your checkout untouched), creating any missing GitHub labels (`dependencies`).
 2. Registers a headless macOS LaunchDaemon runner under `ci` (automatically skipped on public repos or if an online runner already exists).
 3. Installs zero-token Claude Code / Antigravity status plugins if not already installed.
-4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, checks `CLAUDE_CODE_OAUTH_TOKEN`, and runs `gaffer doctor`.
+4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, offers to create and store `CLAUDE_CODE_OAUTH_TOKEN` if it is missing (default Yes), and runs `gaffer doctor`.
 
 Flags: `--dir`, `--ref v0`, `--modules review,steward,dependabot`, `--no-steward`, `--no-dependabot`, `--local`, `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
 
@@ -98,7 +98,7 @@ gaffer auth dependabot meseer/repo            # 1-click per-repo Dependabot merg
 gaffer auth dependabot --pat meseer/repo      # fallback: opens pre-filled fine-grained PAT URL & stores DEPENDABOT_MERGE_TOKEN
 ```
 
-On private repos with a self-hosted Mac runner where `claude` is already logged in under `ci`, `gaffer` runs the local `claude` CLI natively with zero repository secrets.
+`CLAUDE_CODE_OAUTH_TOKEN` signs in unattended Claude reviews and steward runs, including those on your own `ci` runner. It does not choose where they run; `REVIEW_RUNNER` / `CLAUDE_RUNNER` does.
 
 ### `gaffer doctor [owner/repo]`
 

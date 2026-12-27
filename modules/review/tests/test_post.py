@@ -141,7 +141,7 @@ class PostSh(unittest.TestCase):
     def test_missing_result_not_logged_in_gives_login_hint(self):
         res, calls = self._run(None, {"WHY": "antigravity=not enabled, claude=not logged in, codex=not enabled"})
         self.assertEqual(res.returncode, 1)
-        self.assertIn("sudo -u ci claude login", calls[0]["body"])
+        self.assertIn("missing, expired or revoked", calls[0]["body"])
         self.assertIn("gaffer auth claude meseer/fistful-api", calls[0]["body"])
 
     def test_missing_result_dependabot_no_token_explains_dependabot_secrets(self):

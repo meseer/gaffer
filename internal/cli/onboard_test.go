@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -228,5 +229,63 @@ func TestOnboardYesSkipsBrowserAppLinuxRunnerNotSkippedAndWarnsUnmirroredClaude(
 	}
 	if !strings.Contains(out.String(), "gaffer auth dependabot meseer/demo") {
 		t.Errorf("F2: expected dependabot hint on /dev/null EOF, got:\n%s", out.String())
+	}
+}
+
+func TestOnboardOffersClaudeTokenByDefault(t *testing.T) {
+	const setSecret = "gh secret set CLAUDE_CODE_OAUTH_TOKEN --repo meseer/demo"
+	token := "sk-ant-oat01-" + strings.Repeat("a", 95)
+	run := func(stdin string, lookups map[string]error, extra ...string) (*authStubExec, string) {
+		t.Helper()
+		noFile := errors.New("HTTP 404")
+		fx := &authStubExec{
+			lookups: lookups,
+			errs: map[string]error{
+				"gh api repos/meseer/demo/contents/.github/dependabot.yml --jq .type":  noFile,
+				"gh api repos/meseer/demo/contents/.github/dependabot.yaml --jq .type": noFile,
+			},
+			outputs: map[string]string{
+				"gh api repos/meseer/demo":                              `{"id":1,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+				"gh api repos/meseer/demo/actions/runners":              `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
+				"gh secret list --repo meseer/demo --json name":         `[]`,
+				"gh variable list --repo meseer/demo --json name,value": `[]`,
+			},
+			runOut: map[string]string{
+				"script -q /dev/null claude setup-token":    token + "\n", // macOS
+				"script -q -c claude setup-token /dev/null": token + "\n", // Linux
+			},
+		}
+		var out bytes.Buffer
+		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: fx, In: strings.NewReader(stdin), Out: &out, Err: &out}
+		args := append([]string{"onboard", "meseer/demo", "--skip-workflows", "--no-plugins"}, extra...)
+		if err := app.Run(context.Background(), args); err != nil {
+			t.Fatalf("onboard %v failed: %v\n%s", extra, err, out.String())
+		}
+		if !strings.Contains(out.String(), "reviews on your self-hosted runner sign in") {
+			t.Errorf("%v: expected an explanation of the token:\n%s", extra, out.String())
+		}
+		return fx, out.String()
+	}
+
+	// Pressing Enter accepts, and the token never reaches the terminal.
+	fx, out := run("\n", nil)
+	if fx.capturedIn[setSecret] != token || strings.Contains(out, token) {
+		t.Errorf("expected masked token to be stored by default; captured=%v\n%s", fx.capturedIn, out)
+	}
+
+	// Declined, --yes, and --dry-run store nothing.
+	for _, tc := range []struct {
+		stdin string
+		extra []string
+	}{{"n\n", nil}, {"", []string{"--yes"}}, {"", []string{"--dry-run"}}} {
+		if fx, out := run(tc.stdin, nil, tc.extra...); fx.capturedIn[setSecret] != "" {
+			t.Errorf("%v: stored a token unexpectedly:\n%s", tc.extra, out)
+		}
+	}
+
+	// A failed setup warns, and onboarding still finishes.
+	_, out = run("\n", map[string]error{"claude": os.ErrNotExist})
+	if !strings.Contains(out, "did not complete") || !strings.Contains(out, "Running doctor check") {
+		t.Errorf("expected a warning and the doctor run:\n%s", out)
 	}
 }

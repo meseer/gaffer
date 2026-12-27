@@ -71,7 +71,8 @@ func (a *App) printAuthUsage() {
 
 Usage:
   gaffer auth app [flags] [owner/repo]          1-click per-account gaffer[bot] review App (saved in Keychain, reused across repos)
-  gaffer auth claude [flags] [owner/repo]       Run 'claude setup-token' and store CLAUDE_CODE_OAUTH_TOKEN
+  gaffer auth claude [flags] [owner/repo]       Run 'claude setup-token' and store CLAUDE_CODE_OAUTH_TOKEN, which signs in
+                                                unattended Claude reviews on self-hosted and GitHub-hosted runners
                                                 (auto-mirrors to Dependabot secrets when dependabot.yml exists)
   gaffer auth dependabot [flags] [owner/repo]   1-click per-repo Dependabot merge App (or --pat for pre-filled PAT)
 `)

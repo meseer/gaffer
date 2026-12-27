@@ -285,10 +285,10 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-          if [ "$HAS_TOKEN" = "true" ]; then
-            echo "mode=action" >> "$GITHUB_OUTPUT"
-          elif [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+          if [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
             echo "mode=local" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = "true" ]; then
+            echo "mode=action" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then
@@ -486,10 +486,10 @@ jobs:
           ACTOR: ${{ github.actor }}
         run: |
           export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
-          if [ "$HAS_TOKEN" = "true" ]; then
-            echo "mode=action" >> "$GITHUB_OUTPUT"
-          elif [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
+          if [ "$SAME_REPO" = "true" ] && [ "${RUNNER_ENVIRONMENT:-}" = "self-hosted" ] && command -v claude >/dev/null 2>&1; then
             echo "mode=local" >> "$GITHUB_OUTPUT"
+          elif [ "$HAS_TOKEN" = "true" ]; then
+            echo "mode=action" >> "$GITHUB_OUTPUT"
           else
             echo "mode=skip" >> "$GITHUB_OUTPUT"
             if [ "$EVENT_NAME" = "pull_request" ] && [ "$ACTOR" = "dependabot[bot]" ]; then

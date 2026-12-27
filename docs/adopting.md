@@ -147,7 +147,7 @@ All customization is optional and read from `main`:
   - `REVIEW_RUNNER` / `ANTIGRAVITY_RUNNER` / `CODEX_RUNNER` / `CLAUDE_RUNNER` / `REVIEW_RETRY_RUNNER`: JSON runner label arrays.
   - `CODEX_REVIEW_MODEL`: override Codex model across all tiers.
 - **Repository secrets (all optional):**
-  - `CLAUDE_CODE_OAUTH_TOKEN`: enables GitHub-hosted Claude Actions review (`gaffer auth claude <owner/repo>`); not needed on private repos with a self-hosted runner that already has a local `claude` login.
+  - `CLAUDE_CODE_OAUTH_TOKEN`: signs in unattended Claude reviews and steward runs on both self-hosted and GitHub-hosted runners (`gaffer auth claude <owner/repo>`).
   - `GAFFER_APP_ID` & `GAFFER_APP_PRIVATE_KEY`: post reviews, statuses, and steward reports as **`gaffer[bot]`** instead of `github-actions[bot]` (see [docs/github-app.md](github-app.md)).
 
 ## Private vs public caller repositories
