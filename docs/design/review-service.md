@@ -20,7 +20,7 @@ The service removes the cause. **A repository can change what is reviewed, but n
 
 ### Goals
 
-1. No code or configuration from a repository is ever executed by the reviewer user.
+1. No code from a repository is ever executed by either service user. Repository configuration is read as data only.
 2. Merge blocking at least as strong as today.
 3. Progress and failures visible on the PR, without access to the Mac.
 4. One setup per Mac, covering private and public repos.
@@ -43,22 +43,28 @@ Two macOS users, so that neither part holds both kinds of credential:
 
 | | Coordinator | Reviewer |
 |---|---|---|
-| **Credentials** | GitHub App key | `agy`, Claude and Codex logins |
+| **Credentials** | Key of the service's own GitHub App | `agy`, Claude and Codex logins |
 | **Reads untrusted PR content** | Only to copy it | Yes |
 | **Can write to GitHub** | Yes | No |
 
 One round:
 
-1. **Find work.** About once a minute, list open PRs in the repos where the App is installed. A round is due when the head commit has no finished review, or the owner has replied since the last one. These are the rules `context.sh` applies today.
+1. **Find work.** About once a minute, list open PRs in the repos where the App is installed. A round is due when the head commit has no finished review, or the owner has replied since the last one. This decision is new code. Today it is made by the caller workflow's triggers and the owner-comment condition on the `Prepare` job in `review.yml`, which also ignores comments that carry gaffer's own marker.
 2. **Claim it.** Set `review` to `pending` and open a check run.
 3. **Prepare.** Fetch the head commit and write the diff, thread and configuration to a new folder. Git hooks, submodules and filters are disabled. Configuration and prompts come from the default branch, never from the PR.
 4. **Review.** Run the first available provider as `ci-review`, with today's read-only gates. If it hits a limit or fails, try the next one.
 5. **Check the result.** Validate the JSON against the schema, and refuse to post anything that looks like a credential.
 6. **Post.** Stop if the PR has moved to a newer commit. Otherwise post the review, set the final status, and complete the check run.
 
-`modules/review/` already does most of steps 3 to 6 and should be reused. The new parts are polling, claiming, the user split and the check run.
+`modules/review/` already does most of steps 3 to 6 and should be reused, **except for custom tier scripts**. Today a repository can supply `.github/review/tier.sh`, which gaffer runs with `bash`. The service must not run it: anyone who can change `main` could then run code next to the App key. The service uses only its installed `default-tier.sh`, with `high_risk` and `light` paths from `.github/gaffer.yml`. The new parts are polling, claiming, the user split and the check run.
 
 If a new commit arrives during a round, the round is cancelled and a new one starts. On restart, any round left `pending` by the service is started again.
+
+### A separate GitHub App
+
+The current gaffer App's private key is stored in every repository's Actions secrets, because the workflows need it. Anyone who can push a branch could write a workflow that reads the key and sets `review` to green. Pinning the check to that App would not stop them.
+
+The service therefore gets **its own App**, whose key exists only on the Mac and is never stored in GitHub. The required check is pinned to this App. The current App stays as it is for the steward and for rollback, and its status is no longer trusted as the gate.
 
 ## Merge blocking
 
@@ -67,7 +73,7 @@ GitHub blocks a merge because of a **required status check**, not because of Act
 | Repository | Today | With the service |
 |---|---|---|
 | **Private, GitHub Free** (`pitchside`, `fistful-*`) | **Nothing enforces it.** GitHub refuses branch protection there ("Upgrade to GitHub Pro or make this repository public"). `review` blocks only because agents and the Dependabot merge script respect it. | Same |
-| **Public** (`gaffer`) | Protection is on, but only `Test` is required | Make `review` required and pin it to the gaffer App |
+| **Public** (`gaffer`) | Protection is on, but only `Test` is required | Make `review` required and pin it to the service's App |
 
 Moving away from Actions therefore loses nothing. To get real enforcement on private repos, the plan has to change; the service cannot replace that.
 
@@ -77,7 +83,7 @@ Moving away from Actions therefore loses nothing. To get real enforcement on pri
 
 The App can submit PR reviews, and the reviews API accepts `APPROVE` and `REQUEST_CHANGES`. Today gaffer only comments and sets the status.
 
-**What is not certain:** GitHub's documentation says required approvals come from reviewers "with write permissions". The gaffer App has read-only access to repository contents, so its approval might not count. Giving it write access would let a stolen App key push code, which is a bad trade for an approval.
+**What is not certain:** GitHub's documentation says required approvals come from reviewers "with write permissions". The service's App would have read-only access to repository contents, so its approval might not count. Giving it write access would let a stolen App key push code, which is a bad trade for an approval.
 
 **Proposal:**
 - The `review` status stays the gate.
@@ -86,7 +92,7 @@ The App can submit PR reviews, and the reviews API accepts `APPROVE` and `REQUES
 
 ## Progress and feedback in GitHub
 
-GitHub Apps can create [check runs](https://docs.github.com/en/rest/checks/runs), which appear on the PR next to CI jobs and can be updated while in progress. The App needs one new permission, **Checks: read and write**, which has to be accepted on each installation.
+GitHub Apps can create [check runs](https://docs.github.com/en/rest/checks/runs), which appear on the PR next to CI jobs and can be updated while in progress. The App needs the **Checks: read and write** permission. For rollout step 1, that means adding it to the current App and accepting it on each installation.
 
 What a PR would show during a round:
 
@@ -129,7 +135,8 @@ GitLab's separate "external status checks" are a poor fit: they need Ultimate an
 |---|---|---|
 | A PR or workflow runs code as the reviewer | The service never executes repository content, and `ci-review` has no runner | A bug in git or an AI CLI |
 | PR text tricks the model into leaking a login | Read-only gate limited to the checkout; output scan before posting; the reviewer has no GitHub access | An encoded secret could pass the scan |
-| Stolen App key | Held by a separate user; no write access to contents | Fake reviews until the key is revoked |
+| Stolen key of the service's App | Only on the Mac, under a separate user; never in GitHub secrets; no write access to contents or Actions | Fake reviews and a forged `review` status until the key is revoked |
+| Stolen key of the current App | The gate does not trust it | It can still post comments and re-run workflows, as today |
 | A build reads the logins | Builds run as `ci`, which cannot read `ci-review`'s files | Someone with admin rights on the Mac |
 | Strangers use up AI quota on public repos | Automatic reviews only for collaborators; others wait for an owner's comment | |
 
@@ -155,9 +162,9 @@ Each step is useful alone and can be stopped there.
 2. **Service in shadow mode** on `fistful-api`, posting under a different status name next to the current reviews. Compare results for a week.
 3. **Switch `fistful-*`** to the service and remove their review runners.
 4. **Public repos,** starting with `gaffer`, with `review` required and pinned to the App.
-5. **`pitchside`,** once its Claude Cloud fallback is either ported or dropped.
+5. **`pitchside`,** once its Claude Cloud fallback is either ported or dropped, and its `.github/review/tier.sh` is converted to paths in `.github/gaffer.yml`.
 
-To roll back, re-enable the review workflow. It stays in place, disabled, until step 5 is done.
+To roll back, re-enable the review workflow. It stays in place, disabled, until step 5 is done, and signs in with the current App. On repos where `review` is pinned to the service's App, the pin has to be removed too.
 
 ## Decisions needed
 
