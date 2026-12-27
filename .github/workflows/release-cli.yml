@@ -54,6 +54,18 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
+            # Release tags sit on commits beside main, so GitHub can't find the previous
+            # one by itself and would list every PR since the first release.
+            # A stable release is compared with the last stable one, skipping candidates.
+            tags=$(git -c versionsort.suffix=- ls-remote --tags --refs --sort=v:refname origin 'v*.*.*' | sed 's|.*refs/tags/||')
+            if [ -z "$prerelease" ]; then
+              tags=$(grep -v -- '-' <<< "$tags")
+            fi
+            previous=$(awk -v tag="$TAG" '$0 == tag { print last; exit } { last = $0 }' <<< "$tags")
+            since=""
+            if [ -n "$previous" ]; then
+              since="--notes-start-tag $previous"
+            fi
             # shellcheck disable=SC2086
-            gh release create "$TAG" dist/* --title "$TAG" --generate-notes $prerelease
+            gh release create "$TAG" dist/* --title "$TAG" --generate-notes $since $prerelease
           fi
