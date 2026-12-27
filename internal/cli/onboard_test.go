@@ -850,7 +850,7 @@ func TestOnboardCustomDependabotWorkflowDiffReplaceAndKeep(t *testing.T) {
 		return bare, work
 	}
 
-	// 1. Interactive: press 'd' (compare) then 'r' (replace) -> replaces old workflow via git rm + writes dependabot-merge.yml.
+	// 1. Interactive: press 'c' (compare) then 'r' (replace) -> replaces old workflow via git rm + writes dependabot-merge.yml.
 	t.Run("diff_then_replace", func(t *testing.T) {
 		bare, work := makeRepo(t)
 		hx := &onboardHybridExec{
@@ -867,8 +867,8 @@ func TestOnboardCustomDependabotWorkflowDiffReplaceAndKeep(t *testing.T) {
 			},
 		}
 		var out, errBuf bytes.Buffer
-		// Answers: d (compare), r (replace).
-		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, In: strings.NewReader("d\nr\n"), Out: &out, Err: &errBuf}
+		// Answers: c (compare), r (replace).
+		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, In: strings.NewReader("c\nr\n"), Out: &out, Err: &errBuf}
 		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--no-plugins"}); err != nil {
 			t.Fatalf("diff+replace failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
 		}

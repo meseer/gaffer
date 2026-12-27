@@ -54,16 +54,16 @@ func TestPrompterConfirmEOFIsAlwaysNo(t *testing.T) {
 
 func TestPrompterChooseMatchesKeysAndDefault(t *testing.T) {
 	var out bytes.Buffer
-	p := NewPrompter(strings.NewReader("d\nk\n\n"), &out)
+	p := NewPrompter(strings.NewReader("c\nk\n\n"), &out)
 	opts := []ChoiceOption{
 		{Key: 'r', Label: "Replace", Default: true},
 		{Key: 'k', Label: "Keep current"},
-		{Key: 'd', Label: "Compare with AI"},
+		{Key: 'c', Label: "Compare with AI"},
 	}
 
 	k, err := p.Choose(context.Background(), "Switch workflow?", opts)
-	if err != nil || k != 'd' {
-		t.Fatalf("expected 'd', got %q (%v)", k, err)
+	if err != nil || k != 'c' {
+		t.Fatalf("expected 'c', got %q (%v)", k, err)
 	}
 	k, err = p.Choose(context.Background(), "Switch workflow?", opts)
 	if err != nil || k != 'k' {
