@@ -336,12 +336,30 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_agents_md_and_adr_documentation_contracts(self):
         """Every CLAUDE.md points to @AGENTS.md, every AGENTS.md fits under Antigravity's 24 KB limit, and all ADRs are indexed."""
-        for rel in ("AGENTS.md", "internal/AGENTS.md", "modules/AGENTS.md"):
-            full = os.path.join(ROOT, rel)
-            self.assertTrue(os.path.isfile(full), f"missing {rel}")
-            self.assertLess(os.path.getsize(full), 24000, f"{rel} exceeds 24,000-byte Antigravity limit")
-            claude_rel = os.path.join(os.path.dirname(rel), "CLAUDE.md") if os.path.dirname(rel) else "CLAUDE.md"
-            self.assertEqual(read(claude_rel).strip(), "@AGENTS.md", f"{claude_rel} must hold only @AGENTS.md")
+        skip_dirs = {".git", ".review-context", "node_modules", "__pycache__"}
+        agents_found = []
+        claude_found = []
+        for dirpath, dirnames, filenames in os.walk(ROOT):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            for name in filenames:
+                rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
+                if name == "AGENTS.md":
+                    agents_found.append(rel)
+                    self.assertLess(
+                        os.path.getsize(os.path.join(dirpath, name)),
+                        24000,
+                        f"{rel} exceeds 24,000-byte Antigravity limit",
+                    )
+                    claude_rel = os.path.join(os.path.dirname(rel), "CLAUDE.md") if os.path.dirname(rel) else "CLAUDE.md"
+                    self.assertTrue(os.path.isfile(os.path.join(ROOT, claude_rel)), f"missing {claude_rel} beside {rel}")
+                elif name == "CLAUDE.md":
+                    claude_found.append(rel)
+                    self.assertEqual(read(rel).strip(), "@AGENTS.md", f"{rel} must hold only @AGENTS.md")
+
+        self.assertIn("AGENTS.md", agents_found)
+        self.assertIn("internal/AGENTS.md", agents_found)
+        self.assertIn("modules/AGENTS.md", agents_found)
+        self.assertEqual(len(agents_found), len(claude_found))
 
         adr_dir = os.path.join(ROOT, "docs", "adr")
         adr_index = read("docs/adr/README.md")

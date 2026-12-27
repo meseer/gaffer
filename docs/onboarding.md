@@ -100,21 +100,28 @@ Merge the opened PR once its checks turn green, and your repository is live!
 For public repositories, `gaffer` runs Claude reviews on GitHub-hosted `ubuntu-latest`:
 
 ```bash
+# 1. Force Claude before opening the onboarding PR (otherwise Prepare reads main,
+#    finds no .github/gaffer.yml yet, and queues Antigravity on a nonexistent runner):
+gh variable set REVIEW_BACKEND --body claude --repo <owner>/<repo>
+
+# 2. Run guided onboarding (auto-detects public repo, skips self-hosted runner,
+#    opens the PR, and offers to store CLAUDE_CODE_OAUTH_TOKEN):
 cd /path/to/public-repo
 gaffer onboard
 ```
 
-`gaffer onboard` automatically detects the public repository, skips self-hosted runner
-registration, opens the onboarding PR, and offers to configure `CLAUDE_CODE_OAUTH_TOKEN`
-(`gaffer auth claude <owner/repo>`, auto-mirroring to Dependabot secrets when Dependabot
-is enabled).
-
-Add a 2-line `.github/gaffer.yml` restricting review backends to Claude on public repos:
+Optionally commit a 2-line `.github/gaffer.yml` restricting review backends to Claude
+(note: `.github/gaffer.yml` is always read from `main`, so it takes effect only after it
+is merged onto your default branch):
 
 ```yaml
 review:
   backends: [claude]
 ```
+
+And if you enable `review-retry.yml` on a public repo (which has no self-hosted runner),
+set `REVIEW_RETRY_RUNNER` to `"ubuntu-latest"` (or pass `with: runner: '"ubuntu-latest"'`
+in `review-retry.yml`).
 
 ---
 
@@ -216,17 +223,23 @@ start headlessly or survive reboots):
    TOKEN=$(gh api --method POST repos/<owner>/<repo>/actions/runners/registration-token --jq .token)
    ```
 2. Unpack `actions-runner` into `/Users/ci/runners/<repo>`, register as `ci`, **then**
-   copy `.path` (and `.env` if present) and `bin/runsvc.sh`. Copying `.path` **after**
-   `config.sh` is required because `config.sh` overwrites `.path` with the invoking
-   shell's `PATH`; `runsvc.sh` loads `.path` so `/opt/homebrew/bin` is on `PATH` under
-   `launchd`:
+   write `.path` (copying from an existing `/Users/ci/actions-runner/.path` if one exists
+   on this Mac, or writing the default Homebrew/user `PATH` below) and copy `bin/runsvc.sh`.
+   Setting `.path` **after** `config.sh` is required because `config.sh` overwrites `.path`
+   with the invoking shell's `PATH`; `runsvc.sh` loads `.path` so `/opt/homebrew/bin` is on
+   `PATH` under `launchd`:
    ```bash
    sudo -u ci mkdir -p /Users/ci/runners/<repo>
    # Extract actions-runner-osx-arm64 tarball into /Users/ci/runners/<repo>
    sudo -u ci bash -c "cd /Users/ci/runners/<repo> && ./config.sh \
      --url https://github.com/<owner>/<repo> --token '$TOKEN' \
      --name <repo>-ci --labels self-hosted,macOS,ARM64,<repo>-ci --unattended"
-   sudo -u ci cp /Users/ci/actions-runner/.path /Users/ci/runners/<repo>/.path
+   if [ -f /Users/ci/actions-runner/.path ]; then
+     sudo -u ci cp /Users/ci/actions-runner/.path /Users/ci/runners/<repo>/.path
+   else
+     printf '/opt/homebrew/bin:/Users/ci/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\n' | \
+       sudo -u ci tee /Users/ci/runners/<repo>/.path >/dev/null
+   fi
    [ -f /Users/ci/actions-runner/.env ] && sudo -u ci cp /Users/ci/actions-runner/.env /Users/ci/runners/<repo>/.env
    sudo -u ci cp /Users/ci/runners/<repo>/bin/runsvc.sh /Users/ci/runners/<repo>/runsvc.sh
    ```

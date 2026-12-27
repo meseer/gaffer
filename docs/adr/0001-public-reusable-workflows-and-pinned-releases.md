@@ -40,7 +40,8 @@ Three constraints shaped repository visibility and versioning:
 
 - Any private or public repo adopts `gaffer` with a ~25-line caller workflow and zero
   cross-repo PATs.
-- Release candidates (`@v0.x.y-rc1`) are genuinely hermetic and rollbacks are a single
-  `git tag -f v0 <older-tag>^{commit}` command.
+- Release candidates (`@v0.x.y-rc1`) are genuinely hermetic and rollbacks move and push
+  the floating tag in one command:
+  `git tag -f v0 <older-tag>^{commit} && git push -f origin refs/tags/v0`.
 - `meseer/gaffer` itself must never attach a self-hosted runner (see ADR-0002), because
   it is public.

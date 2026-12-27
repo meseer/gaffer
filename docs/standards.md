@@ -176,3 +176,8 @@ orchestration principles.
   `[minor, patch]`, skips non-PR workflows (`workflow_dispatch`-only, `schedule`-only),
   handles quoted `"on":`/`'on':` keys and same-indent YAML lists, and auto-creates missing
   GitHub labels. *Seen here:* #18 F3, #19.
+- **MOD-5 Codex strict JSON Schema compatibility.** OpenAI's strict JSON Schema validator
+  requires every declared property to appear in `required`. When adding optional fields to
+  `modules/review/schema.json`, keep `actions/review-codex/action.yml`'s dynamic
+  `required` expansion working and ensure `render.py` treats empty strings cleanly.
+  *Seen here:* #17.

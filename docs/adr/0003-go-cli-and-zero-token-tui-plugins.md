@@ -44,4 +44,6 @@ We evaluated Python, Node/TypeScript, Rust, and Go for the CLI:
   plugins in one shot with zero runtime dependencies.
 - Ambient runner monitoring consumes zero LLM tokens and negligible GitHub API quota.
 - Keeping `go.mod` dependency-free means small hand-written parsers (such as
-  `ValidateGafferYML`) must stay pinned by cross-language contract tests (`COMPAT-3`).
+  `ValidateGafferYML`) must be kept aligned with `modules/gaffer_yml.py` in both test
+  suites (`COMPAT-3`; today only the avatar slug list is pinned cross-language in
+  `test_workflows.py`, with shared parser fixtures as a future improvement).

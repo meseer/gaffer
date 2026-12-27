@@ -23,5 +23,5 @@ and [`docs/standards.md`](../docs/standards.md) first.
   - Only trust review/steward markers from `github-actions[bot]`, configured `GAFFER_BOT_LOGIN`, or the repository owner — never strangers.
   - Validate `PreToolUse` gates (`agy_gate.py`, `claude_gate.py`) against symlinks, path traversal, shell metacharacters, and `git * --output*` / `--no-index`.
   - Keep `modules/dependabot/merge.py` fail-closed: reject fork PRs, human commits, commit-SHA bumps, range prefixes, non-semver versions, and `0.x -> 0.y` minor bumps.
-- **Codex strict JSON Schema (`MOD-3`):** OpenAI's strict JSON schema requires every declared property to appear in `required`. When adding optional fields to `modules/review/schema.json`, keep `actions/review-codex/action.yml`'s dynamic `required` expansion working and ensure `render.py` handles empty strings cleanly.
+- **Codex strict JSON Schema (`MOD-5`):** OpenAI's strict JSON schema requires every declared property to appear in `required`. When adding optional fields to `modules/review/schema.json`, keep `actions/review-codex/action.yml`'s dynamic `required` expansion working and ensure `render.py` handles empty strings cleanly.
 - **Tests:** Run all 4 unittest suites with `/usr/bin/python3` plus `bash -n`, `jq -e .`, and Ruby `YAML.safe_load`.

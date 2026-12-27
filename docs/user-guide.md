@@ -37,7 +37,9 @@ commit status:
 1. Fix the issues and push to the PR branch, **or** explain why a finding doesn't apply.
 2. Post **one PR conversation comment** covering each finding ID (`F1`, `F2`, …).
    *(Replying directly inside an inline diff thread does not trigger `issue_comment`
-   workflows; always summarize in one top-level PR comment to start the next round.)*
+   workflows; also, only a top-level comment from the **repository owner's** account
+   starts a new review round without a push—other contributors should push a commit to
+   trigger re-review.)*
 3. **Owner tie-breaker (`**Decision:**`):** If a finding becomes `escalated` on round 2+,
    the repository owner can post a PR comment starting with `**Decision:**` stating the
    call. `gaffer` treats owner decisions as final and marks the finding `resolved`.
@@ -162,6 +164,10 @@ gaffer enable --local dependabot        # Writes files into working tree without
 - **Workflow updates:** Callers pinned to `@v0` automatically pick up compatible `v0.x.y`
   improvements. To test a specific release before moving `@v0`, pin `@v0.x.y` or
   `@v0.x.y-rc1` in your caller workflow.
+- **Rolling back:** Pin an earlier tag in your caller workflow (e.g. `@v0.5.0`), or for
+  `meseer/gaffer` maintainers move the floating tag back per
+  [`docs/review.md`](review.md#releasing-and-testing-candidates):
+  `git tag -f v0 <older-tag>^{commit} && git push -f origin refs/tags/v0`.
 
 ---
 
@@ -173,7 +179,7 @@ gaffer enable --local dependabot        # Writes files into working tree without
 | Dependabot PR says `claude=no token (Dependabot PR has no Actions secrets)` | On public repos (or hosted Claude), mirror the secret: `gaffer auth claude --dependabot <owner/repo>`. |
 | Dependabot PR posts as `github-actions[bot]` instead of `gaffer[bot]` | Mirror the review App to Dependabot secrets (0 clicks): `gaffer auth app --dependabot <owner/repo>`. |
 | Dependabot posts "labels don't exist" warning | Run `gaffer enable dependabot` (creates any missing labels in `.github/dependabot.yml`) or verify via `gaffer doctor`. |
-| Replying to an inline review comment didn't re-run review | Post one top-level PR comment summarizing your replies (`F1`, `F2`, …) — inline replies don't trigger `issue_comment`. |
+| Replying to an inline review comment didn't re-run review | Post one top-level PR comment summarizing your replies (`F1`, `F2`, …) from the **repository owner's** account (inline replies don't trigger `issue_comment`, and comments from non-owners require a push to start a new round). |
 | Claude Code doesn't show the gaffer runner bar | Run `gaffer plugins status`; if legacy pitchside plugin is kept, run `gaffer plugins install --claude --replace-legacy` and restart Claude Code. |
 | Antigravity didn't show the runner banner | `SessionStart` fires once when a **new** session starts; start a fresh `agy` session. |
 | Dependabot PR passed all checks but didn't auto-merge | Check if it's a major bump, `0.x` minor bump, raw SHA bump, has a human commit, or lacks `DEPENDABOT_APP_*` (`gaffer auth dependabot`). |

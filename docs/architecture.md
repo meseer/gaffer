@@ -45,10 +45,10 @@ Local developer Mac
 
 | Job class | Permissions | Secrets received | Checkout |
 |---|---|---|---|
-| **Prepare / Gather** (`context`, `gather`, `due`) | `contents: read`, `pull-requests: read`, `issues: read`, `statuses: write` | `GAFFER_APP_*` (for bot login / status) | Sparse checkout of `default_branch` (`main`) only — never PR code |
-| **AI Reviewers / Analysts** (`antigravity`, `claude`, `codex`, `fallback_*`) | `contents: read` (plus `id-token: write` only for GitHub-hosted Claude Actions) | **Never** `GAFFER_APP_PRIVATE_KEY` or `DEPENDABOT_APP_*`; self-hosted jobs receive zero GitHub token (`persist-credentials: false`) | PR head (or `git archive HEAD` for Codex), `.claude/` stripped, external `PreToolUse` gates |
+| **Prepare / Gather** (`context`, `due`, `gather`) | `contents: read`, `pull-requests: read`, `issues: read`, `statuses: write` (review) / `actions: read` (steward) | `GAFFER_APP_*` (for bot login / status), plus `LINEAR_STEWARD_*` (`due`, `gather`) and `CLOUDFLARE_ANALYTICS_TOKEN` (`gather`) | Sparse checkout of `default_branch` (`main`) for review; full `default_branch` checkout for `steward-gather` — never PR code |
+| **AI Reviewers / Analysts** (`antigravity`, `claude`, `codex`, `fallback_*`) | `antigravity`, `codex`, `fallback_local`: `contents: read` only; `claude`, `fallback_claude`: `contents: read`, `id-token: write` (and `pull-requests: read` in `review.yml`), declared statically on any runner | **Never** `GAFFER_APP_PRIVATE_KEY` or `DEPENDABOT_APP_*`; optional `CLAUDE_CODE_OAUTH_TOKEN` on `claude` jobs only; self-hosted runs use `persist-credentials: false` and pass no `github_token` in local mode | PR head (or `git archive HEAD` for Codex), `.claude/` stripped, external `PreToolUse` gates |
 | **Verdict / Publish** (`report`, `publish`) | `pull-requests: write`, `issues: write`, `statuses: write` | `GAFFER_APP_*` (downscoped via `actions/github-token`), optional `LINEAR_STEWARD_*` | None (reads artifact `diff.patch` / `prior-inline-ids.txt` only) |
-| **Dependabot Merge** (`merge`) | `contents: read`, `pull-requests: read`, `checks: read`, `statuses: read` | `DEPENDABOT_APP_*` or `DEPENDABOT_MERGE_TOKEN` (used only for `gh pr merge`) | **None** — runs on isolated `ubuntu-latest` by default |
+| **Dependabot Merge** (`merge`) | `actions: read`, `contents: read`, `pull-requests: read`, `checks: read`, `statuses: read` | `DEPENDABOT_APP_*` or `DEPENDABOT_MERGE_TOKEN` (used only for `gh pr merge`) | **None** — runs on isolated `ubuntu-latest` by default |
 
 ### 2. Go CLI package dependencies (`internal/`)
 
@@ -58,7 +58,8 @@ Dependencies flow strictly downward:
 |---|---|
 | `cmd/gaffer` | `internal/cli` |
 | `internal/cli` | `executil`, `gh`, `ghapp`, `macos`, `plugins`, `status`, `templates`, `term` |
-| `internal/macos`, `internal/status` | `executil`, `gh`, `templates`, `term` |
+| `internal/status` | `executil`, `gh`, `macos`, `term` |
+| `internal/macos` | `executil`, `gh`, `templates`, `term` |
 | `internal/gh`, `internal/ghapp`, `internal/plugins` | `executil`, `term`, `plugins` (embedded assets) |
 | `internal/executil`, `internal/templates`, `internal/term` | Go standard library only |
 

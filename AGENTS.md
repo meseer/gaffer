@@ -43,8 +43,9 @@ User-facing guides:
 - **Never break callers pinned to `@v0`.** New workflow inputs, secrets, and
   `.github/gaffer.yml` keys must be optional with safe defaults (`COMPAT-1`).
 - **Keep `.github/gaffer.yml` validation in sync.** `modules/gaffer_yml.py` (Python) and
-  `internal/cli/doctor.go` (Go) enforce the same strict schema; change both together and
-  verify parity in tests (`COMPAT-3`).
+  `internal/cli/doctor.go` (Go) should accept and reject the same strict schema; change
+  both together and add matching test cases in both suites (currently the avatar slug
+  catalog is cross-language test-pinned in `test_workflows.py`; `COMPAT-3`).
 - **Python 3.9 stdlib-only under `modules/` and `plugins/`.** Every `.py` file declares
   `from __future__ import annotations`, imports only stdlib, and passes `/usr/bin/python3`
   (macOS system Python 3.9) (`MOD-1`).
