@@ -40,7 +40,7 @@ jobs:
     steps:
       - name: Resolve GitHub token
         id: gh_token
-        uses: meseer/gaffer/actions/github-token@v0
+        uses: meseer/gaffer/actions/github-token@v0.6.4
         with:
           app_id: ${{ secrets.GAFFER_APP_ID }}
           private_key: ${{ secrets.GAFFER_APP_PRIVATE_KEY }}
@@ -51,7 +51,7 @@ jobs:
           permission_statuses: write
           permission_pull_requests: read
 
-      - uses: meseer/gaffer/actions/review-retry@v0
+      - uses: meseer/gaffer/actions/review-retry@v0.6.4
         env:
           GH_TOKEN: ${{ steps.gh_token.outputs.token || github.token }}
         with:
