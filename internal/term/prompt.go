@@ -44,8 +44,18 @@ func NewPrompter(in io.Reader, out io.Writer) *Prompter {
 
 // Confirm displays a colored [Y/n] or [y/N] prompt and returns immediately on a
 // single y/n/Enter keypress when stdin is an interactive TTY.
+// Pending buffered TTY input (such as a leftover Enter after a previous single-key answer)
+// is discarded before printing so stray keypresses never answer the next prompt.
 // EOF (including /dev/null and Ctrl-D) always returns (false, nil).
 func (p *Prompter) Confirm(ctx context.Context, question string, defaultYes bool) (bool, error) {
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	f, saved, isTTY := enterCBreakAndDrain(p.in)
+	if isTTY {
+		defer restoreTTY(f, saved)
+	}
+
 	var hint string
 	if defaultYes {
 		hint = p.st.Dim("[") + p.st.Green(p.st.Bold("Y")) + p.st.Dim("/n]")
@@ -58,7 +68,15 @@ func (p *Prompter) Confirm(ctx context.Context, question string, defaultYes bool
 	if defaultYes {
 		defKey = 'y'
 	}
-	key, err := p.readChoice(ctx, []byte{'y', 'n'}, defKey)
+	var (
+		key byte
+		err error
+	)
+	if isTTY {
+		key, err = readSingleKey(ctx, f, []byte{'y', 'n'}, defKey)
+	} else {
+		key, err = p.readLineChoice(ctx, []byte{'y', 'n'}, defKey)
+	}
 	if err != nil {
 		if err == io.EOF {
 			fmt.Fprintln(p.out)
@@ -78,6 +96,14 @@ func (p *Prompter) Confirm(ctx context.Context, question string, defaultYes bool
 // Choose displays a multi-option single-keypress prompt and returns the chosen
 // lowercase key byte. EOF returns (0, io.EOF).
 func (p *Prompter) Choose(ctx context.Context, question string, options []ChoiceOption) (byte, error) {
+	if ctx.Err() != nil {
+		return 0, ctx.Err()
+	}
+	f, saved, isTTY := enterCBreakAndDrain(p.in)
+	if isTTY {
+		defer restoreTTY(f, saved)
+	}
+
 	fmt.Fprintf(p.out, "  %s %s\n", p.st.Cyan("?"), p.st.Bold(question))
 
 	valid := make([]byte, 0, len(options))
@@ -99,7 +125,15 @@ func (p *Prompter) Choose(ctx context.Context, question string, options []Choice
 	}
 	fmt.Fprintf(p.out, "    %s %s ", strings.Join(parts, "  "), p.st.Cyan("›"))
 
-	key, err := p.readChoice(ctx, valid, defKey)
+	var (
+		key byte
+		err error
+	)
+	if isTTY {
+		key, err = readSingleKey(ctx, f, valid, defKey)
+	} else {
+		key, err = p.readLineChoice(ctx, valid, defKey)
+	}
 	if err != nil {
 		fmt.Fprintln(p.out)
 		return 0, err
@@ -111,17 +145,6 @@ func (p *Prompter) Choose(ctx context.Context, question string, options []Choice
 		fmt.Fprintf(p.out, "%s\n", p.st.Cyan(lbl))
 	}
 	return key, nil
-}
-
-func (p *Prompter) readChoice(ctx context.Context, valid []byte, defKey byte) (byte, error) {
-	if ctx.Err() != nil {
-		return 0, ctx.Err()
-	}
-	if f, saved, ok := enterCBreak(p.in); ok {
-		defer restoreTTY(f, saved)
-		return readSingleKey(ctx, f, valid, defKey)
-	}
-	return p.readLineChoice(ctx, valid, defKey)
 }
 
 func (p *Prompter) readLineChoice(ctx context.Context, valid []byte, defKey byte) (byte, error) {
@@ -207,9 +230,11 @@ func readSingleKey(ctx context.Context, f *os.File, valid []byte, defKey byte) (
 	}
 }
 
-// enterCBreak switches f into single-keystroke mode (-icanon -echo, keeping isig for Ctrl-C)
-// when f is a real interactive TTY. Returns (nil, "", false) for pipes, files, and /dev/null.
-func enterCBreak(in io.Reader) (*os.File, string, bool) {
+// enterCBreakAndDrain switches f into single-keystroke mode (-icanon -echo, keeping isig
+// for Ctrl-C) and discards any pending unread bytes (such as a stray Enter pressed after a
+// previous single-key answer) when f is a real interactive TTY.
+// Returns (nil, "", false) for pipes, files, and /dev/null.
+func enterCBreakAndDrain(in io.Reader) (*os.File, string, bool) {
 	f, ok := in.(*os.File)
 	if !ok {
 		return nil, "", false
@@ -228,9 +253,23 @@ func enterCBreak(in io.Reader) (*os.File, string, bool) {
 	if saved == "" {
 		return nil, "", false
 	}
+	// F3: drain any leftover pending bytes with non-blocking min 0 time 0 before reading.
+	drainCmd := exec.Command("stty", "-icanon", "-echo", "min", "0", "time", "0")
+	drainCmd.Stdin = f
+	if err := drainCmd.Run(); err != nil {
+		return nil, "", false
+	}
+	var junk [64]byte
+	for {
+		n, rErr := f.Read(junk[:])
+		if n <= 0 || rErr != nil {
+			break
+		}
+	}
 	setCmd := exec.Command("stty", "-icanon", "-echo", "min", "1", "time", "0")
 	setCmd.Stdin = f
 	if err := setCmd.Run(); err != nil {
+		restoreTTY(f, saved)
 		return nil, "", false
 	}
 	return f, saved, true

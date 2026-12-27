@@ -281,26 +281,27 @@ class MainTest(unittest.TestCase):
     def test_resolve_allow_zero_minor_precedence_and_gaffer_yml(self):
         import base64
 
-        self.assertTrue(merge.resolve_allow_zero_minor("true", base_branch="main", repo="meseer/demo"))
-        self.assertFalse(merge.resolve_allow_zero_minor("false", base_branch="main", repo="meseer/demo"))
+        self.assertTrue(merge.resolve_allow_zero_minor("true", repo="meseer/demo"))
+        self.assertFalse(merge.resolve_allow_zero_minor("false", repo="meseer/demo"))
         with self.assertRaises(ValueError):
-            merge.resolve_allow_zero_minor("maybe", base_branch="main", repo="meseer/demo")
+            merge.resolve_allow_zero_minor("maybe", repo="meseer/demo")
 
-        # Reads .github/gaffer.yml when explicit is empty.
+        # F4 / SEC-2: reads .github/gaffer.yml from the repository's default branch (no ?ref=).
         encoded_false = base64.b64encode(b"dependabot:\n  zero_minor_auto_merge: false\n").decode()
-        with mock.patch.object(merge, "gh", return_value=encoded_false):
-            self.assertFalse(merge.resolve_allow_zero_minor("", base_branch="main", repo="meseer/demo"))
+        with mock.patch.object(merge, "gh", return_value=encoded_false) as mocked_gh:
+            self.assertFalse(merge.resolve_allow_zero_minor("", repo="meseer/demo"))
+            mocked_gh.assert_called_once_with("api", "repos/meseer/demo/contents/.github/gaffer.yml", "--jq", ".content")
 
         # Missing .github/gaffer.yml (404) defaults to True.
         not_found = subprocess.CalledProcessError(1, "gh", stderr="gh: Not Found (HTTP 404)")
         with mock.patch.object(merge, "gh", side_effect=not_found):
-            self.assertTrue(merge.resolve_allow_zero_minor("", base_branch="main", repo="meseer/demo"))
+            self.assertTrue(merge.resolve_allow_zero_minor("", repo="meseer/demo"))
 
         # Non-404 API error fails closed.
         api_err = subprocess.CalledProcessError(1, "gh", stderr="gh: Internal Server Error (HTTP 500)")
         with mock.patch.object(merge, "gh", side_effect=api_err):
             with self.assertRaises(RuntimeError):
-                merge.resolve_allow_zero_minor("", base_branch="main", repo="meseer/demo")
+                merge.resolve_allow_zero_minor("", repo="meseer/demo")
 
     def test_main_honors_allow_zero_minor_false(self):
         zero_pr = pr(

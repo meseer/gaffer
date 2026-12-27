@@ -930,4 +930,182 @@ func TestOnboardCustomDependabotWorkflowDiffReplaceAndKeep(t *testing.T) {
 			t.Errorf("expected branch-protection tip when keeping --auto workflow:\n%s", out.String())
 		}
 	})
+
+	// 3. F1: Custom workflow at the EXACT target path (.github/workflows/dependabot-merge.yml)
+	// must be replaced with gaffer's workflow (not deleted) in both PR mode and --local mode.
+	t.Run("replace_same_filename_dependabot_merge_yml", func(t *testing.T) {
+		tmp := t.TempDir()
+		bare := filepath.Join(tmp, "remote.git")
+		work := filepath.Join(tmp, "work")
+		runGit := func(dir string, args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		for _, d := range []string{bare, filepath.Join(work, ".github", "workflows")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(bare, "init", "--bare", "-b", "main")
+		runGit(work, "init", "-b", "main")
+		runGit(work, "config", "user.email", "test@example.com")
+		runGit(work, "config", "user.name", "Test User")
+		for rel, body := range map[string]string{
+			".github/workflows/ci.yml":               "name: CI\non:\n  pull_request:\n",
+			".github/workflows/dependabot-merge.yml": sampleMonarchDependabotWF,
+			".github/dependabot.yml":                 "version: 2\nupdates: []\n",
+			"AGENTS.md":                              "# Agents\n",
+			"CLAUDE.md":                              "@AGENTS.md\n",
+		} {
+			if err := os.WriteFile(filepath.Join(work, rel), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(work, "add", ".")
+		runGit(work, "commit", "-m", "initial")
+		runGit(work, "remote", "add", "origin", bare)
+		runGit(work, "push", "-u", "origin", "main")
+
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                           "Logged in",
+					"api repos/meseer/demo/labels":          "",
+					"api repos/meseer/demo":                 `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"api repos/meseer/demo/actions/runners": `{"runners":[]}`,
+					"variable list":                         `[{"name":"REVIEW_BACKEND","value":"claude"}]`,
+					"secret list":                           `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"},{"name":"DEPENDABOT_APP_ID"},{"name":"DEPENDABOT_APP_PRIVATE_KEY"}]`,
+					"pr create":                             "https://github.com/meseer/demo/pull/11\n",
+				},
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, In: strings.NewReader("r\n"), Out: &out, Err: &errBuf}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--no-plugins"}); err != nil {
+			t.Fatalf("F1 PR replace failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+		}
+		depContent, err := exec.Command("git", "-C", bare, "show", "refs/heads/gaffer/enable-review-steward-dependabot:.github/workflows/dependabot-merge.yml").CombinedOutput()
+		if err != nil {
+			t.Fatalf("F1: dependabot-merge.yml was deleted instead of replaced in PR branch: %v\n%s", err, string(depContent))
+		}
+		if !strings.Contains(string(depContent), "meseer/gaffer/.github/workflows/dependabot-merge.yml@v0") {
+			t.Fatalf("F1: dependabot-merge.yml does not contain gaffer template:\n%s", string(depContent))
+		}
+
+		// Also verify --local mode replaces it in place rather than deleting it.
+		out.Reset()
+		appLocal := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, In: strings.NewReader("r\n"), Out: &out, Err: &errBuf}
+		if err := appLocal.Run(context.Background(), []string{"onboard", "--dir", work, "--local", "--no-plugins"}); err != nil {
+			t.Fatalf("F1 --local replace failed: %v\nOut:\n%s", err, out.String())
+		}
+		localBytes, err := os.ReadFile(filepath.Join(work, ".github", "workflows", "dependabot-merge.yml"))
+		if err != nil || !strings.Contains(string(localBytes), "meseer/gaffer/.github/workflows/dependabot-merge.yml@v0") {
+			t.Fatalf("F1: --local replace left missing or unreplaced dependabot-merge.yml: %v\n%s", err, string(localBytes))
+		}
+	})
+
+	// 4. F2: Multi-job CI workflow with embedded auto-merge job is kept intact (never deleted).
+	t.Run("multi_job_ci_embedded_automerge_kept_intact", func(t *testing.T) {
+		tmp := t.TempDir()
+		bare := filepath.Join(tmp, "remote.git")
+		work := filepath.Join(tmp, "work")
+		runGit := func(dir string, args ...string) {
+			t.Helper()
+			cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+			}
+		}
+		for _, d := range []string{bare, filepath.Join(work, ".github", "workflows")} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(bare, "init", "--bare", "-b", "main")
+		runGit(work, "init", "-b", "main")
+		runGit(work, "config", "user.email", "test@example.com")
+		runGit(work, "config", "user.name", "Test User")
+		multiJobCI := "name: CI\non:\n  pull_request:\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n  automerge:\n    needs: test\n    if: github.actor == 'dependabot[bot]'\n    runs-on: ubuntu-latest\n    steps:\n      - run: gh pr merge --auto --squash\n"
+		for rel, body := range map[string]string{
+			".github/workflows/ci.yml": multiJobCI,
+			".github/dependabot.yml":   "version: 2\nupdates: []\n",
+			"AGENTS.md":                "# Agents\n",
+			"CLAUDE.md":                "@AGENTS.md\n",
+		} {
+			if err := os.WriteFile(filepath.Join(work, rel), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runGit(work, "add", ".")
+		runGit(work, "commit", "-m", "initial")
+		runGit(work, "remote", "add", "origin", bare)
+		runGit(work, "push", "-u", "origin", "main")
+
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                           "Logged in",
+					"api repos/meseer/demo/labels":          "",
+					"api repos/meseer/demo":                 `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"api repos/meseer/demo/actions/runners": `{"runners":[]}`,
+					"variable list":                         `[{"name":"REVIEW_BACKEND","value":"claude"}]`,
+					"secret list":                           `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"},{"name":"DEPENDABOT_APP_ID"},{"name":"DEPENDABOT_APP_PRIVATE_KEY"}]`,
+					"pr create":                             "https://github.com/meseer/demo/pull/12\n",
+				},
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: hx, In: strings.NewReader("y\n"), Out: &out, Err: &errBuf}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--no-plugins"}); err != nil {
+			t.Fatalf("F2 onboard failed: %v\nOut:\n%s", err, out.String())
+		}
+		treeOut, err := exec.Command("git", "-C", bare, "ls-tree", "-r", "--name-only", "refs/heads/gaffer/enable-review-steward-dependabot").CombinedOutput()
+		if err != nil {
+			t.Fatalf("expected pushed branch: %v\n%s", err, string(treeOut))
+		}
+		if !strings.Contains(string(treeOut), ".github/workflows/ci.yml") {
+			t.Fatalf("F2: multi-job ci.yml must never be deleted:\n%s", string(treeOut))
+		}
+		if !strings.Contains(out.String(), "automerge") {
+			t.Errorf("F2: expected notice naming the embedded automerge job:\n%s", out.String())
+		}
+	})
+
+	// 5. F6: onboard --skip-workflows still offers the merge App when repo already uses gaffer dependabot-merge.
+	t.Run("skip_workflows_still_offers_merge_app_for_adopted_repo", func(t *testing.T) {
+		dir := t.TempDir()
+		wfDir := filepath.Join(dir, ".github", "workflows")
+		if err := os.MkdirAll(wfDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wfDir, "dependabot-merge.yml"),
+			[]byte("jobs:\n  merge:\n    uses: meseer/gaffer/.github/workflows/dependabot-merge.yml@v0\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		fx := &authStubExec{
+			lookups: map[string]error{"claude": os.ErrNotExist},
+			outputs: map[string]string{
+				"git -C " + dir + " remote get-url origin":                         "https://github.com/meseer/demo.git\n",
+				"gh auth status":                                                   "Logged in\n",
+				"id ci":                                                            "uid=502(ci)\n",
+				"df -h /":                                                          "Filesystem Size Used Avail\n/dev/disk3 500Gi 200Gi 300Gi\n",
+				"gh api repos/meseer/demo":                                         `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+				"gh api repos/meseer/demo/actions/runners":                         `{"runners":[]}`,
+				"gh variable list --repo meseer/demo --json name,value":            `[{"name":"REVIEW_BACKEND","value":"claude"}]`,
+				"gh secret list --repo meseer/demo --json name":                    `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+				"gh secret list --app dependabot --repo meseer/demo --json name":   `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{Version: "test", HomeDir: t.TempDir(), LaunchDaemonsDir: t.TempDir(), Exec: fx, Out: &out, Err: &errBuf}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", dir, "--skip-workflows", "--no-plugins", "--yes"}); err != nil {
+			t.Fatalf("F6 onboard --skip-workflows failed: %v\nOut:\n%s", err, out.String())
+		}
+		if !strings.Contains(out.String(), "gaffer auth dependabot meseer/demo") {
+			t.Errorf("F6: expected dependabot merge App reminder under --skip-workflows:\n%s", out.String())
+		}
+	})
 }

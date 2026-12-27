@@ -39,7 +39,6 @@ import re
 import subprocess
 import sys
 from typing import Any
-from urllib.parse import quote
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 import gaffer_yml  # noqa: E402
@@ -302,8 +301,8 @@ def gh(*args: str, token: str | None = None) -> str:
     ).stdout
 
 
-def resolve_allow_zero_minor(explicit: str, *, base_branch: str, repo: str = "") -> bool:
-    """Resolve whether 0.x minor bumps auto-merge: explicit flag/env -> .github/gaffer.yml -> True."""
+def resolve_allow_zero_minor(explicit: str, *, repo: str = "") -> bool:
+    """Resolve whether 0.x minor bumps auto-merge: explicit flag/env -> .github/gaffer.yml (default branch) -> True."""
     raw = (explicit or "").strip().lower()
     if raw == "true":
         return True
@@ -313,14 +312,15 @@ def resolve_allow_zero_minor(explicit: str, *, base_branch: str, repo: str = "")
         raise ValueError(f"invalid allow_zero_minor value {explicit!r} (expected true, false, or auto)")
     if not repo:
         return True
-    endpoint = f"repos/{repo}/contents/.github/gaffer.yml?ref={quote(base_branch, safe='')}"
+    # SEC-2: always read .github/gaffer.yml from the repository's default branch (no ?ref=).
+    endpoint = f"repos/{repo}/contents/.github/gaffer.yml"
     try:
         encoded = gh("api", endpoint, "--jq", ".content")
     except subprocess.CalledProcessError as exc:
         stderr = (exc.stderr or "").lower()
         if "404" in stderr or "not found" in stderr:
             return True
-        raise RuntimeError(f"could not read .github/gaffer.yml from {base_branch}: {exc.stderr.strip()}") from exc
+        raise RuntimeError(f"could not read .github/gaffer.yml from default branch: {exc.stderr.strip()}") from exc
     content = base64.b64decode(encoded.strip()).decode("utf-8")
     parsed = gaffer_yml.parse_gaffer_yml(content)
     setting = parsed.get("dependabot", {}).get("zero_minor_auto_merge")
@@ -370,7 +370,6 @@ def main(argv: list[str]) -> int:
     try:
         allow_zero_minor = resolve_allow_zero_minor(
             args.allow_zero_minor,
-            base_branch=args.base_branch,
             repo=os.environ.get("GH_REPO", "").strip(),
         )
     except (ValueError, RuntimeError) as exc:

@@ -60,8 +60,9 @@ func DetectWorkflowNames(dir string) []string {
 			continue
 		}
 		text := string(raw)
-		// Skip custom Dependabot auto-merge workflows so dependabot-merge.yml never watches them.
-		if isCustomDependabotMergeContent(text) {
+		// F2: skip only dedicated single-job Dependabot auto-merge workflows; multi-job CI
+		// workflows with an embedded auto-merge job must remain in workflow_run.workflows.
+		if isDedicatedCustomDependabotMergeContent(text) {
 			continue
 		}
 		// Only include workflows whose `on:` trigger runs on PRs or pushes (skip workflow_call-only,

@@ -195,12 +195,11 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 
 	wtOpts := opts
 	wtOpts.Dir = tmpWT
-	written, err := a.enableFiles(wtOpts)
-	if err != nil {
-		return err
-	}
 
-	var removed []string
+	// F1: remove replaced files BEFORE enableFiles so replacing a custom workflow that
+	// shares a target filename (e.g. .github/workflows/dependabot-merge.yml) writes the
+	// gaffer template to the freed path instead of skipping and deleting it.
+	var preRemoved []string
 	for _, rel := range opts.RemoveFiles {
 		cleanRel := filepath.ToSlash(filepath.Clean(rel))
 		full := filepath.Join(tmpWT, filepath.FromSlash(cleanRel))
@@ -209,8 +208,25 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 				"git", "-C", tmpWT, "rm", "-q", "--", cleanRel); err != nil {
 				return fmt.Errorf("remove %s: %w", cleanRel, err)
 			}
-			removed = append(removed, cleanRel)
-			fmt.Fprintf(a.Out, "  %s %s\n", st.Yellow("remove"), cleanRel)
+			preRemoved = append(preRemoved, cleanRel)
+		}
+	}
+
+	written, err := a.enableFiles(wtOpts)
+	if err != nil {
+		return err
+	}
+
+	// Only report files as removed if enableFiles did not rewrite the same path.
+	writtenSet := make(map[string]bool, len(written))
+	for _, rel := range written {
+		writtenSet[filepath.ToSlash(rel)] = true
+	}
+	var removed []string
+	for _, rel := range preRemoved {
+		if !writtenSet[rel] {
+			removed = append(removed, rel)
+			fmt.Fprintf(a.Out, "  %s %s\n", st.Yellow("remove"), rel)
 		}
 	}
 
@@ -445,25 +461,40 @@ func (a *App) checkDependabotSecretsAfterEnable(ctx context.Context, dir, repo s
 }
 
 func (a *App) Enable(opts EnableOptions) error {
-	_, err := a.enableFiles(opts)
-	if err != nil {
-		return err
-	}
 	st := term.ForWriter(a.Out)
+	// F1: remove replaced files BEFORE enableFiles so replacing a custom workflow at the
+	// same path (e.g. .github/workflows/dependabot-merge.yml) writes the template cleanly.
+	var preRemoved []string
 	for _, rel := range opts.RemoveFiles {
 		cleanRel := filepath.ToSlash(filepath.Clean(rel))
 		full := filepath.Join(opts.Dir, filepath.FromSlash(cleanRel))
 		if _, statErr := os.Stat(full); statErr != nil {
 			continue
 		}
-		if opts.DryRun {
-			fmt.Fprintf(a.Out, "%s %s %s\n", st.Dim("[dry-run]"), st.Yellow("remove"), cleanRel)
+		preRemoved = append(preRemoved, cleanRel)
+		if !opts.DryRun {
+			if err := os.Remove(full); err != nil {
+				return fmt.Errorf("remove %s: %w", cleanRel, err)
+			}
+		}
+	}
+	written, err := a.enableFiles(opts)
+	if err != nil {
+		return err
+	}
+	writtenSet := make(map[string]bool, len(written))
+	for _, rel := range written {
+		writtenSet[filepath.ToSlash(rel)] = true
+	}
+	for _, rel := range preRemoved {
+		if writtenSet[rel] {
 			continue
 		}
-		if err := os.Remove(full); err != nil {
-			return fmt.Errorf("remove %s: %w", cleanRel, err)
+		if opts.DryRun {
+			fmt.Fprintf(a.Out, "%s %s %s\n", st.Dim("[dry-run]"), st.Yellow("remove"), rel)
+		} else {
+			fmt.Fprintf(a.Out, "%s %s\n", st.Yellow("remove"), rel)
 		}
-		fmt.Fprintf(a.Out, "%s %s\n", st.Yellow("remove"), cleanRel)
 	}
 	return nil
 }
@@ -563,6 +594,11 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 		)
 	}
 
+	removeSet := make(map[string]bool, len(opts.RemoveFiles))
+	for _, rel := range opts.RemoveFiles {
+		removeSet[filepath.ToSlash(filepath.Clean(rel))] = true
+	}
+
 	adopted := DetectGafferWorkflows(opts.Dir)
 	st := term.ForWriter(a.Out)
 	var written []string
@@ -583,7 +619,7 @@ func (a *App) enableFiles(opts EnableOptions) ([]string, error) {
 			}
 		}
 		_, statErr := os.Stat(dest)
-		exists := statErr == nil
+		exists := statErr == nil && !(opts.DryRun && removeSet[filepath.ToSlash(f.rel)])
 		if exists {
 			if f.optional {
 				// F10: Never overwrite repo-owned agent instructions or gaffer.yml, even with --force.

@@ -94,6 +94,9 @@ func TestDetectCustomDependabotMergeWorkflowAndExcludeFromWorkflowNames(t *testi
 	if wf.WorkflowName != "Dependabot Auto-Merge" {
 		t.Errorf("WorkflowName = %q", wf.WorkflowName)
 	}
+	if !wf.SingleJob || strings.Join(wf.MergeJobs, ",") != "auto-merge" {
+		t.Errorf("expected SingleJob=true, MergeJobs=[auto-merge]; got SingleJob=%v MergeJobs=%v", wf.SingleJob, wf.MergeJobs)
+	}
 	if !wf.UsesGitHubToken || !wf.UsesAutoMerge || !wf.UsesFetchMeta || !wf.HoldsMajorOnly {
 		t.Errorf("unexpected flags: %+v", wf)
 	}
@@ -102,6 +105,54 @@ func TestDetectCustomDependabotMergeWorkflowAndExcludeFromWorkflowNames(t *testi
 	names := DetectWorkflowNames(dir)
 	if strings.Join(names, "|") != "Review|CI" {
 		t.Fatalf("DetectWorkflowNames = %v, want [Review CI]", names)
+	}
+}
+
+func TestMultiJobCIWithEmbeddedAutoMergeIsNotDedicatedAndStaysInWorkflowNames(t *testing.T) {
+	dir := t.TempDir()
+	wfDir := filepath.Join(dir, ".github", "workflows")
+	if err := os.MkdirAll(wfDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	multiJobCI := `name: CI
+on:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm test
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run lint
+  automerge:
+    needs: [test, lint]
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr merge --auto --squash "$PR_URL"
+`
+	if err := os.WriteFile(filepath.Join(wfDir, "ci.yml"), []byte(multiJobCI), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	wf := DetectCustomDependabotMergeWorkflow(dir)
+	if wf == nil {
+		t.Fatal("expected embedded auto-merge job to be detected")
+	}
+	if wf.SingleJob {
+		t.Fatalf("F2: multi-job ci.yml must NOT be marked SingleJob")
+	}
+	if strings.Join(wf.MergeJobs, ",") != "automerge" {
+		t.Fatalf("F2: expected MergeJobs=[automerge], got %v", wf.MergeJobs)
+	}
+
+	// F2: multi-job CI workflow MUST remain in DetectWorkflowNames.
+	names := DetectWorkflowNames(dir)
+	if strings.Join(names, "|") != "Review|CI" {
+		t.Fatalf("F2: DetectWorkflowNames = %v, want [Review CI]", names)
 	}
 }
 

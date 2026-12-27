@@ -44,7 +44,12 @@ friction.
   SHA-pinned `actions/create-github-app-token`, downscoped per job, and falls back to
   `GITHUB_TOKEN` on failure so review App issues never strand PRs.
 - `modules/dependabot/merge.py` runs fail-closed on isolated `ubuntu-latest` with no PR
-  checkout, holding fork PRs, human commits, majors, `0.x` minors, and raw commit SHAs.
+  checkout, holding fork PRs, human commits, major bumps (`1.x -> 2.0`, `0.x -> 1.0`),
+  and raw commit SHAs.
+  *(Amended in PR #26: `0.x -> 0.y` minor bumps now auto-merge by default once `review`
+  and all CI checks pass, since gaffer already reviews every Dependabot PR; repositories
+  can opt back into holding `0.x` minors via `dependabot.zero_minor_auto_merge: false` in
+  the default branch's `.github/gaffer.yml` or workflow input `allow_zero_minor: 'false'`.)*
 
 ## Consequences
 

@@ -112,14 +112,20 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	hasSteward := hasModule("steward")
 	hasDependabot := hasModule("dependabot")
 
-	// Detect already-adopted gaffer workflows and any existing custom Dependabot auto-merge workflow.
+	// Detect already-adopted gaffer workflows (even under --skip-workflows when --dir
+	// matches repo, so F6 still offers Dependabot merge App credentials when needed)
+	// and any existing custom Dependabot auto-merge workflow.
 	adopted := map[string]string{}
-	var customDepWF *CustomDependabotWorkflow
-	if !*skipWorkflows {
+	dirMatchesRepo := false
+	if dirRepo, dErr := client.DetectRepoFromGit(ctx, *dir); dErr == nil && strings.EqualFold(dirRepo, repo) {
+		dirMatchesRepo = true
+	}
+	if !*skipWorkflows || dirMatchesRepo {
 		adopted = DetectGafferWorkflows(*dir)
-		if hasDependabot && adopted["dependabot-merge"] == "" {
-			customDepWF = DetectCustomDependabotMergeWorkflow(*dir)
-		}
+	}
+	var customDepWF *CustomDependabotWorkflow
+	if !*skipWorkflows && hasDependabot && adopted["dependabot-merge"] == "" {
+		customDepWF = DetectCustomDependabotMergeWorkflow(*dir)
 	}
 
 	if len(modules) > 0 {
@@ -220,66 +226,102 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 
 	if customDepWF != nil {
 		fmt.Fprintf(a.Out, "%s %s\n", st.Cyan("▸"), st.Bold("Existing Dependabot auto-merge workflow"))
-		fmt.Fprintf(a.Out, "  %s Found %s", st.Yellow("!"), st.Bold(customDepWF.RelPath))
-		if customDepWF.WorkflowName != "" {
-			fmt.Fprintf(a.Out, " %s", st.Dim("("+customDepWF.WorkflowName+")"))
-		}
-		fmt.Fprintln(a.Out)
-
-		if *dryRun {
-			fmt.Fprintf(a.Out, "  %s Would ask whether to replace %s with gaffer's review-gated workflow ([R]eplace / [k]eep / [d] Compare with AI)\n\n",
-				st.Dim("[dry-run]"), customDepWF.RelPath)
-		} else if *yes {
-			// Unattended --yes never deletes a repo's custom workflow silently.
-			useGafferDependabotMerge = false
-			keptCustomDependabot = true
-			modules = removeModule(modules, "dependabot")
-			hasDependabot = false
-			fmt.Fprintf(a.Out, "  %s Kept existing %s %s\n\n",
-				st.Cyan("•"), customDepWF.RelPath, st.Dim("(run interactively to compare or replace with gaffer)"))
-		} else {
-			gafferDepYAML, _ := templates.Render("dependabot-merge.yml.tmpl", templates.DependabotWorkflowData{
-				Ref:           *ref,
-				WorkflowsList: FormatYAMLStringList(DetectWorkflowNames(*dir)),
-			})
-			compared := false
-			for {
-				opts := []term.ChoiceOption{
-					{Key: 'r', Label: "Replace with gaffer", Default: true},
-					{Key: 'k', Label: "Keep current"},
-				}
-				if !compared {
-					opts = append(opts, term.ChoiceOption{Key: 'd', Label: "Compare with AI"})
-				}
-				choice, cErr := prompter.Choose(ctx, "Switch to gaffer's review-gated Dependabot auto-merge?", opts)
+		if !customDepWF.SingleJob {
+			// F2: multi-job workflow (e.g. ci.yml with an embedded auto-merge job) must
+			// never be deleted whole; keep the file intact and tell the user which job to remove.
+			fmt.Fprintf(a.Out, "  %s Found embedded Dependabot auto-merge job (%s) inside multi-job workflow %s.\n",
+				st.Yellow("!"), strings.Join(customDepWF.MergeJobs, ", "), st.Bold(customDepWF.RelPath))
+			fmt.Fprintf(a.Out, "  %s Keeping %s intact; remove the %s job by hand if you switch to gaffer's dependabot-merge.yml.\n",
+				st.Cyan("•"), customDepWF.RelPath, strings.Join(customDepWF.MergeJobs, ", "))
+			if *dryRun {
+				fmt.Fprintf(a.Out, "  %s Would ask whether to also add gaffer's dependabot-merge.yml (keeping %s intact)\n\n",
+					st.Dim("[dry-run]"), customDepWF.RelPath)
+			} else if *yes {
+				useGafferDependabotMerge = false
+				keptCustomDependabot = true
+				modules = removeModule(modules, "dependabot")
+				hasDependabot = false
+				fmt.Fprintf(a.Out, "  %s Skipped gaffer dependabot-merge.yml to avoid running two auto-merge jobs %s\n\n",
+					st.Cyan("•"), st.Dim("(run interactively to enable alongside manual cleanup)"))
+			} else {
+				addGaffer, cErr := confirm("Also add gaffer's review-gated dependabot-merge.yml (remember to remove the "+strings.Join(customDepWF.MergeJobs, ", ")+" job from "+customDepWF.RelPath+")?", false)
 				if cErr != nil {
-					if cErr == io.EOF {
-						choice = 'k'
-					} else {
-						return cErr
-					}
+					return cErr
 				}
-				if choice == 'd' {
-					ExplainDependabotReplacement(ctx, a.Exec, *customDepWF, gafferDepYAML, a.Out)
-					compared = true
-					continue
-				}
-				if choice == 'r' {
-					removeFiles = append(removeFiles, customDepWF.RelPath)
-					fmt.Fprintf(a.Out, "  %s Will replace %s with .github/workflows/dependabot-merge.yml in the onboarding PR\n\n",
-						st.Green("✓"), customDepWF.RelPath)
-				} else {
+				if !addGaffer {
 					useGafferDependabotMerge = false
 					keptCustomDependabot = true
 					modules = removeModule(modules, "dependabot")
 					hasDependabot = false
-					fmt.Fprintf(a.Out, "  %s Keeping %s (no Dependabot merge App needed)\n", st.Green("✓"), customDepWF.RelPath)
-					if customDepWF.UsesAutoMerge {
-						fmt.Fprintf(a.Out, "  %s %s\n", st.Dim("Tip:"), st.Dim("Add 'review' to your branch ruleset's required checks so GitHub auto-merge waits for gaffer review."))
-					}
-					fmt.Fprintln(a.Out)
+					fmt.Fprintf(a.Out, "  %s Keeping existing %s job (no Dependabot merge App needed)\n\n",
+						st.Green("✓"), strings.Join(customDepWF.MergeJobs, ", "))
+				} else {
+					fmt.Fprintf(a.Out, "  %s Will add .github/workflows/dependabot-merge.yml (leaving %s intact)\n\n",
+						st.Green("✓"), customDepWF.RelPath)
 				}
-				break
+			}
+		} else {
+			fmt.Fprintf(a.Out, "  %s Found %s", st.Yellow("!"), st.Bold(customDepWF.RelPath))
+			if customDepWF.WorkflowName != "" {
+				fmt.Fprintf(a.Out, " %s", st.Dim("("+customDepWF.WorkflowName+")"))
+			}
+			fmt.Fprintln(a.Out)
+
+			if *dryRun {
+				fmt.Fprintf(a.Out, "  %s Would ask whether to replace %s with gaffer's review-gated workflow ([R]eplace / [k]eep / [d] Compare with AI)\n\n",
+					st.Dim("[dry-run]"), customDepWF.RelPath)
+			} else if *yes {
+				// Unattended --yes never deletes a repo's custom workflow silently.
+				useGafferDependabotMerge = false
+				keptCustomDependabot = true
+				modules = removeModule(modules, "dependabot")
+				hasDependabot = false
+				fmt.Fprintf(a.Out, "  %s Kept existing %s %s\n\n",
+					st.Cyan("•"), customDepWF.RelPath, st.Dim("(run interactively to compare or replace with gaffer)"))
+			} else {
+				gafferDepYAML, _ := templates.Render("dependabot-merge.yml.tmpl", templates.DependabotWorkflowData{
+					Ref:           *ref,
+					WorkflowsList: FormatYAMLStringList(DetectWorkflowNames(*dir)),
+				})
+				compared := false
+				for {
+					opts := []term.ChoiceOption{
+						{Key: 'r', Label: "Replace with gaffer", Default: true},
+						{Key: 'k', Label: "Keep current"},
+					}
+					if !compared {
+						opts = append(opts, term.ChoiceOption{Key: 'd', Label: "Compare with AI"})
+					}
+					choice, cErr := prompter.Choose(ctx, "Switch to gaffer's review-gated Dependabot auto-merge?", opts)
+					if cErr != nil {
+						if cErr == io.EOF {
+							choice = 'k'
+						} else {
+							return cErr
+						}
+					}
+					if choice == 'd' {
+						ExplainDependabotReplacement(ctx, a.Exec, *customDepWF, gafferDepYAML, a.Out)
+						compared = true
+						continue
+					}
+					if choice == 'r' {
+						removeFiles = append(removeFiles, customDepWF.RelPath)
+						fmt.Fprintf(a.Out, "  %s Will replace %s with .github/workflows/dependabot-merge.yml in the onboarding PR\n\n",
+							st.Green("✓"), customDepWF.RelPath)
+					} else {
+						useGafferDependabotMerge = false
+						keptCustomDependabot = true
+						modules = removeModule(modules, "dependabot")
+						hasDependabot = false
+						fmt.Fprintf(a.Out, "  %s Keeping %s (no Dependabot merge App needed)\n", st.Green("✓"), customDepWF.RelPath)
+						if customDepWF.UsesAutoMerge {
+							fmt.Fprintf(a.Out, "  %s %s\n", st.Dim("Tip:"), st.Dim("Add 'review' to your branch ruleset's required checks so GitHub auto-merge waits for gaffer review."))
+						}
+						fmt.Fprintln(a.Out)
+					}
+					break
+				}
 			}
 		}
 	}

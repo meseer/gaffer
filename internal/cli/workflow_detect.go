@@ -25,6 +25,8 @@ type CustomDependabotWorkflow struct {
 	RelPath         string
 	WorkflowName    string
 	Content         string
+	SingleJob       bool     // true only when the auto-merge job is the workflow's sole job (safe for whole-file replace)
+	MergeJobs       []string // job IDs containing Dependabot auto-merge steps
 	UsesGitHubToken bool
 	UsesAutoMerge   bool
 	UsesFetchMeta   bool
@@ -70,13 +72,68 @@ func DetectGafferWorkflows(dir string) map[string]string {
 	return found
 }
 
-// isCustomDependabotMergeContent reports whether a workflow YAML implements
-// non-gaffer Dependabot auto-merge automation.
-func isCustomDependabotMergeContent(text string) bool {
-	if gafferWorkflowUsesRe.MatchString(text) {
-		return false
+// workflowJobs extracts top-level job IDs and their YAML bodies from a GitHub Actions workflow.
+func workflowJobs(text string) ([]string, map[string]string) {
+	lines := strings.Split(text, "\n")
+	var names []string
+	bodies := map[string]string{}
+	inJobs := false
+	jobIndent := -1
+	curJob := ""
+	var curLines []string
+
+	flush := func() {
+		if curJob != "" {
+			bodies[curJob] = strings.Join(curLines, "\n")
+			curJob = ""
+			curLines = nil
+		}
 	}
-	lower := strings.ToLower(text)
+
+	for _, raw := range lines {
+		cleaned := stripYAMLComment(strings.TrimRight(raw, "\r"))
+		trimmed := strings.TrimSpace(cleaned)
+		if trimmed == "" {
+			if curJob != "" {
+				curLines = append(curLines, raw)
+			}
+			continue
+		}
+		indent := len(cleaned) - len(strings.TrimLeft(cleaned, " "))
+		if !inJobs {
+			if indent == 0 && (trimmed == "jobs:" || strings.HasPrefix(trimmed, "jobs:")) {
+				inJobs = true
+			}
+			continue
+		}
+		if indent == 0 {
+			flush()
+			break
+		}
+		if jobIndent < 0 {
+			jobIndent = indent
+		}
+		if indent == jobIndent {
+			if idx := strings.IndexByte(trimmed, ':'); idx > 0 {
+				flush()
+				curJob = unquoteYAML(strings.TrimSpace(trimmed[:idx]))
+				if curJob != "" {
+					names = append(names, curJob)
+					curLines = []string{raw}
+				}
+				continue
+			}
+		}
+		if curJob != "" {
+			curLines = append(curLines, raw)
+		}
+	}
+	flush()
+	return names, bodies
+}
+
+func jobLooksLikeDependabotMerge(body string) bool {
+	lower := strings.ToLower(body)
 	hasFetchMeta := strings.Contains(lower, "dependabot/fetch-metadata")
 	hasDependabotActor := strings.Contains(lower, "dependabot[bot]")
 	hasMerge := strings.Contains(lower, "gh pr merge") ||
@@ -86,8 +143,23 @@ func isCustomDependabotMergeContent(text string) bool {
 	return (hasFetchMeta || hasDependabotActor) && hasMerge
 }
 
+// isDedicatedCustomDependabotMergeContent reports whether a workflow YAML is a
+// dedicated single-job non-gaffer Dependabot auto-merge workflow (safe to skip in
+// DetectWorkflowNames and safe to offer whole-file replacement).
+func isDedicatedCustomDependabotMergeContent(text string) bool {
+	if gafferWorkflowUsesRe.MatchString(text) {
+		return false
+	}
+	jobNames, bodies := workflowJobs(text)
+	if len(jobNames) != 1 {
+		return false
+	}
+	return jobLooksLikeDependabotMerge(bodies[jobNames[0]])
+}
+
 // DetectCustomDependabotMergeWorkflow returns the first non-gaffer Dependabot
-// auto-merge workflow found under .github/workflows/, or nil if none exists.
+// auto-merge workflow found under .github/workflows/, preferring dedicated
+// single-job workflows over multi-job CI workflows with an embedded merge job.
 func DetectCustomDependabotMergeWorkflow(dir string) *CustomDependabotWorkflow {
 	wfDir := filepath.Join(dir, ".github", "workflows")
 	entries, err := os.ReadDir(wfDir)
@@ -105,28 +177,46 @@ func DetectCustomDependabotMergeWorkflow(dir string) *CustomDependabotWorkflow {
 		}
 	}
 	sort.Strings(names)
+	var embeddedFallback *CustomDependabotWorkflow
 	for _, name := range names {
 		raw, err := os.ReadFile(filepath.Join(wfDir, name))
 		if err != nil {
 			continue
 		}
 		text := string(raw)
-		if !isCustomDependabotMergeContent(text) {
+		if gafferWorkflowUsesRe.MatchString(text) {
+			continue
+		}
+		jobNames, bodies := workflowJobs(text)
+		var mergeJobs []string
+		for _, j := range jobNames {
+			if jobLooksLikeDependabotMerge(bodies[j]) {
+				mergeJobs = append(mergeJobs, j)
+			}
+		}
+		if len(mergeJobs) == 0 {
 			continue
 		}
 		lower := strings.ToLower(text)
-		wfName := extractWorkflowName(text)
-		return &CustomDependabotWorkflow{
+		wf := &CustomDependabotWorkflow{
 			RelPath:         filepath.ToSlash(filepath.Join(".github", "workflows", name)),
-			WorkflowName:    wfName,
+			WorkflowName:    extractWorkflowName(text),
 			Content:         text,
+			SingleJob:       len(jobNames) == 1 && len(mergeJobs) == 1,
+			MergeJobs:       mergeJobs,
 			UsesGitHubToken: strings.Contains(text, "secrets.GITHUB_TOKEN") || strings.Contains(lower, "github.token"),
 			UsesAutoMerge:   strings.Contains(lower, "pr merge --auto") || strings.Contains(lower, "enablepullrequestautomerge"),
 			UsesFetchMeta:   strings.Contains(lower, "dependabot/fetch-metadata"),
 			HoldsMajorOnly:  strings.Contains(lower, "semver-major"),
 		}
+		if wf.SingleJob {
+			return wf
+		}
+		if embeddedFallback == nil {
+			embeddedFallback = wf
+		}
 	}
-	return nil
+	return embeddedFallback
 }
 
 func extractWorkflowName(text string) string {
