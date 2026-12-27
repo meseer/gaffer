@@ -45,7 +45,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	// Parse explicit --modules early so invalid names fail before any network/prompt work.
 	explicitModules := strings.TrimSpace(*modulesFlag) != ""
 	var modules []string
-	if !*skipWorkflows {
+	if !*skipWorkflows || explicitModules {
 		if explicitModules {
 			seen := map[string]bool{}
 			for _, part := range strings.Split(*modulesFlag, ",") {
@@ -387,18 +387,25 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 		}
 		if runnerAvailable {
 			var settings []string
-			if hasReview {
-				settings = append(settings, "REVIEW_RUNNER", "REVIEW_RETRY_RUNNER")
+			detect := *skipWorkflows && !explicitModules
+			if hasReview || (detect && adopted["review"] != "") || (detect && len(adopted) == 0) {
+				settings = append(settings, "REVIEW_RUNNER")
 			}
-			if hasSteward {
+			if hasReview || (detect && adopted["review-retry"] != "") {
+				settings = append(settings, "REVIEW_RETRY_RUNNER")
+			}
+			if hasSteward || (detect && adopted["steward"] != "") {
 				settings = append(settings, "STEWARD_RUNNER")
 			}
-			if useGafferDependabotMerge {
+			if useGafferDependabotMerge || (detect && adopted["dependabot-merge"] != "") {
 				settings = append(settings, "DEPENDABOT_MERGE_RUNNER")
 			}
 			for _, name := range settings {
 				if vars[name] != "" {
-					continue
+					// Repair stale self-hosted labels when replacing a runner.
+					if !runnerAdded || !runsSelfHosted(vars[name]) || checkReviewRunnerMatch(name, vars[name], runners) == nil {
+						continue
+					}
 				}
 				fmt.Fprintf(a.Out, "  %s %s=%s\n", st.Cyan("•"), name, wantSpec)
 				if !*dryRun {

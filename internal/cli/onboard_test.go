@@ -297,6 +297,22 @@ func onboardDemo(t *testing.T, fx *authStubExec, private bool, stdin string, ext
 	return out.String()
 }
 
+func TestOnboardSkipWorkflowsConfiguresSelectedRunners(t *testing.T) {
+	defer func() { demoVars = macVars }()
+	demoVars = `[{"name":"STEWARD_RUNNER","value":"\"ubuntu-latest\""}]`
+	fx := &authStubExec{}
+	onboardDemo(t, fx, true, "", "--yes", "--modules", "steward,dependabot")
+	commands := strings.Join(fx.runs, "\n")
+	if !strings.Contains(commands, `gh variable set DEPENDABOT_MERGE_RUNNER --repo meseer/demo --body ["self-hosted","macOS","ARM64"]`) {
+		t.Error("missing merge runner")
+	}
+	for _, name := range []string{"STEWARD_RUNNER", "REVIEW_RUNNER", "REVIEW_RETRY_RUNNER"} {
+		if strings.Contains(commands, "gh variable set "+name+" ") {
+			t.Errorf("unexpected change to %s", name)
+		}
+	}
+}
+
 func TestOnboardSetsUpRunnerLoginsOnPrivateRepo(t *testing.T) {
 	missing := func(names ...string) *authStubExec {
 		fx := &authStubExec{errs: map[string]error{}}

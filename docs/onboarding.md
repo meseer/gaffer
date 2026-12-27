@@ -284,7 +284,7 @@ start headlessly or survive reboots):
 On private repositories, onboarding configures each enabled workflow when it finds
 or registers a self-hosted runner. Review uses `REVIEW_RUNNER`, retry uses
 `REVIEW_RETRY_RUNNER`, Steward uses `STEWARD_RUNNER`, and Gaffer auto-merge uses
-`DEPENDABOT_MERGE_RUNNER`. Existing overrides take priority. To fill missing
+`DEPENDABOT_MERGE_RUNNER`. Existing overrides take priority. When registering a replacement, onboarding repairs self-hosted settings with no online match. To fill missing
 settings on an existing repository, run `gaffer onboard --skip-workflows` from
 its checkout with the appropriate `--modules` selection. Use `--skip-runner` to
 skip runner configuration entirely.
