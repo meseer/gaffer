@@ -23,6 +23,7 @@ func TestUpdateRefsToRemovedWorkflow(t *testing.T) {
 		".github/workflows/say.yml": "name: Say\non:\n  workflow_run:\n    workflows: [Old merge]\n",
 		"notes.md":                  "Old merge is just prose here.\n",
 		"image.bin":                 "\x00workflows/dependabot.yml",
+		".github/workflows/ci.yml":  "name: CI\njobs:\n  m:\n    uses: ./.github/workflows/dependabot.yml\n",
 	}
 	setup := func(t *testing.T) string {
 		t.Helper()
@@ -65,7 +66,7 @@ func TestUpdateRefsToRemovedWorkflow(t *testing.T) {
 		t.Helper()
 		var out bytes.Buffer
 		app := &App{Exec: executil.OSRunner{}, Out: &out, Err: &out}
-		refs, err := app.updateRefsToRemoved(context.Background(), dir, []string{oldRel}, map[string]string{oldRel: "Old merge"}, dryRun)
+		refs, err := app.updateRefsToRemoved(context.Background(), dir, "o/r", []string{oldRel}, map[string]string{oldRel: "Old merge"}, dryRun)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,7 +88,7 @@ func TestUpdateRefsToRemovedWorkflow(t *testing.T) {
 		if info, err := os.Stat(filepath.Join(dir, "test/guard.js")); err != nil || info.Mode().Perm() != 0o755 {
 			t.Errorf("the file mode should be kept: %v %v", info, err)
 		}
-		for _, rel := range []string{"docs/config.md", "docs/other.md", "CHANGELOG.md", ".github/workflows/say.yml", "notes.md", "image.bin"} {
+		for _, rel := range []string{"docs/config.md", "docs/other.md", "CHANGELOG.md", ".github/workflows/say.yml", "notes.md", "image.bin", ".github/workflows/ci.yml"} {
 			if read(t, dir, rel) != files[rel] {
 				t.Errorf("%s should not change: %q", rel, read(t, dir, rel))
 			}
@@ -96,7 +97,7 @@ func TestUpdateRefsToRemovedWorkflow(t *testing.T) {
 			t.Errorf("wrote through a symlink: %q", got)
 		}
 		check := strings.Join(refs.Check, "\n")
-		for _, want := range []string{"`docs/config.md` (mentions `dependabot.yml`)", "`.github/workflows/say.yml` (mentions the workflow name `Old merge`)"} {
+		for _, want := range []string{"`docs/config.md` (mentions `dependabot.yml`)", "`.github/workflows/say.yml` (mentions the workflow name `Old merge`)", "`.github/workflows/ci.yml` (calls `dependabot.yml` with `uses:`, and `dependabot-merge.yml` can't be called)"} {
 			if !strings.Contains(check, want) {
 				t.Errorf("missing %q in:\n%s", want, check)
 			}
@@ -135,4 +136,37 @@ func TestUpdateRefsToRemovedWorkflow(t *testing.T) {
 			t.Errorf("unexpected %v", refs)
 		}
 	})
+}
+
+func TestRewriteWorkflowPathsOnlyInThisRepository(t *testing.T) {
+	const old, now = "dependabot-auto-merge.yml", "dependabot-merge.yml"
+	for _, c := range []struct {
+		in       string
+		changes  bool
+		isCalled bool
+	}{
+		{"'.github/workflows/" + old + "',", true, false},
+		{"See ./.github/workflows/" + old + ".", true, false},
+		{"${{ github.workspace }}/.github/workflows/" + old, true, false},
+		{"[![x](../../actions/workflows/" + old + "/badge.svg)]", true, false},
+		{"https://github.com/O/R/actions/workflows/" + old, true, false},
+		{"https://github.com/o/r/blob/main/.github/workflows/" + old, true, false},
+		{"https://github.com/o/r/blob/0123abc/.github/workflows/" + old, false, false},
+		{"https://github.com/acme/shared/blob/main/.github/workflows/" + old, false, false},
+		{"https://github.com/foo/r/actions/workflows/" + old, false, false},
+		{"acme/shared/.github/workflows/" + old, false, false},
+		{"    uses: acme/shared/.github/workflows/" + old + "@v1", false, false},
+		{"    uses: ./.github/workflows/" + old, false, true},
+		{"  - \"uses\": './.github/workflows/" + old + "'", false, true},
+		{"    uses: o/r/.github/workflows/" + old + "@main", false, true},
+	} {
+		want := c.in
+		if c.changes {
+			want = strings.ReplaceAll(c.in, old, now)
+		}
+		got, isCalled := rewriteWorkflowPaths("first\n"+c.in+"\nlast", "o/r", old, now)
+		if got != "first\n"+want+"\nlast" || isCalled != c.isCalled {
+			t.Errorf("%q: got %q, isCalled %v", c.in, got, isCalled)
+		}
+	}
 }

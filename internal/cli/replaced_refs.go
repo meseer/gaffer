@@ -21,10 +21,11 @@ type replacedRefs struct {
 // updateReplacedRefs points the repository's own references at the workflow that replaced
 // oldRel. Without it, a test or script that names the deleted file fails on the onboarding PR.
 //
-// Only "workflows/<file>" is rewritten, which covers paths, `uses:` and badge URLs. A bare file
-// name can mean another file (.github/dependabot.yml), and a workflow's display name is prose,
-// so those are only reported. Changelogs are history and stay as they are.
-func (a *App) updateReplacedRefs(ctx context.Context, dir, oldRel, oldName, newRel string, dryRun bool) (replacedRefs, error) {
+// Only "workflows/<file>" in this repository is rewritten: paths, and URLs that name repo. These
+// are only reported: a bare file name, which can mean another file (.github/dependabot.yml); a path
+// in another repository; a `uses:` call, because gaffer's workflow has no workflow_call trigger; and
+// a workflow_run trigger on the old display name. Changelogs are history and stay as they are.
+func (a *App) updateReplacedRefs(ctx context.Context, dir, repo, oldRel, oldName, newRel string, dryRun bool) (replacedRefs, error) {
 	var refs replacedRefs
 	oldBase, newBase := path.Base(oldRel), path.Base(newRel)
 	if oldBase == newBase {
@@ -42,7 +43,6 @@ func (a *App) updateReplacedRefs(ctx context.Context, dir, oldRel, oldName, newR
 	}
 
 	bareRe := regexp.MustCompile(`(^|[^A-Za-z0-9._-])` + regexp.QuoteMeta(oldBase) + `($|[^A-Za-z0-9_-])`)
-	pathRe := regexp.MustCompile(`(^|[^A-Za-z0-9._-])workflows/` + regexp.QuoteMeta(oldBase) + `($|[^A-Za-z0-9_-])`)
 	for _, rel := range strings.Split(listed, "\x00") {
 		rel = strings.TrimSpace(rel)
 		if rel == "" || strings.HasPrefix(strings.ToLower(path.Base(rel)), "changelog") {
@@ -58,11 +58,7 @@ func (a *App) updateReplacedRefs(ctx context.Context, dir, oldRel, oldName, newR
 		if err != nil {
 			return refs, fmt.Errorf("read %s: %w", rel, err)
 		}
-		// Twice, because two references that share one separator overlap.
-		text := string(raw)
-		for i := 0; i < 2; i++ {
-			text = pathRe.ReplaceAllString(text, "${1}workflows/"+strings.ReplaceAll(newBase, "$", "$$")+"${2}")
-		}
+		text, isCalled := rewriteWorkflowPaths(string(raw), repo, oldBase, newBase)
 		if text != string(raw) {
 			if !dryRun {
 				if err := os.WriteFile(full, []byte(text), info.Mode().Perm()); err != nil {
@@ -71,7 +67,9 @@ func (a *App) updateReplacedRefs(ctx context.Context, dir, oldRel, oldName, newR
 			}
 			refs.Updated = append(refs.Updated, rel)
 		}
-		if bareRe.MatchString(text) {
+		if isCalled {
+			refs.Check = append(refs.Check, fmt.Sprintf("`%s` (calls `%s` with `uses:`, and `%s` can't be called)", rel, oldBase, newBase))
+		} else if bareRe.MatchString(text) {
 			refs.Check = append(refs.Check, fmt.Sprintf("`%s` (mentions `%s`)", rel, oldBase))
 		} else if oldName != "" && strings.HasPrefix(rel, ".github/workflows/") && strings.Contains(text, oldName) {
 			// A workflow_run trigger on a name that is gone never fires, and nothing says so.
@@ -81,9 +79,62 @@ func (a *App) updateReplacedRefs(ctx context.Context, dir, oldRel, oldName, newR
 	return refs, nil
 }
 
+var (
+	usesLineRe = regexp.MustCompile(`^\s*(-\s+)?["']?uses["']?\s*:`)
+	// What can stand before "workflows/" in a path of this repository: ./ ../ / .github/ actions/
+	ownPrefixRe = regexp.MustCompile(`^(\.{0,2}/)*(\.github/|actions/)?$`)
+	// ...and after "owner/repo/" in a URL. A link to a tag or commit still finds the old file.
+	ownURLRestRe = regexp.MustCompile(`^(actions/|\.github/|(blob|raw|edit|tree)/(main|master)/\.github/)$`)
+)
+
+// rewriteWorkflowPaths changes this repository's "workflows/<oldBase>" paths in text to newBase.
+// isCalled says that a `uses:` line calls the old workflow of this repository.
+func rewriteWorkflowPaths(text, repo, oldBase, newBase string) (rewritten string, isCalled bool) {
+	tokenRe := regexp.MustCompile(`[A-Za-z0-9._/:@%+~-]*workflows/` + regexp.QuoteMeta(oldBase))
+	isOwn := func(prefix string) bool {
+		if ownPrefixRe.MatchString(prefix) {
+			return true
+		}
+		if repo == "" {
+			return false
+		}
+		slug := "/" + strings.ToLower(repo) + "/"
+		at := strings.Index("/"+strings.ToLower(prefix), slug)
+		return at >= 0 && ownURLRestRe.MatchString(prefix[at+len(slug)-1:])
+	}
+	lines := strings.SplitAfter(text, "\n")
+	for i, line := range lines {
+		isUses := usesLineRe.MatchString(line)
+		var b strings.Builder
+		last := 0
+		for _, m := range tokenRe.FindAllStringIndex(line, -1) {
+			prefix := strings.TrimSuffix(line[m[0]:m[1]], "workflows/"+oldBase)
+			if m[1] < len(line) && isFileNameByte(line[m[1]]) || !isOwn(prefix) {
+				continue
+			}
+			if isUses {
+				isCalled = true
+				continue
+			}
+			b.WriteString(line[last : m[1]-len(oldBase)])
+			b.WriteString(newBase)
+			last = m[1]
+		}
+		if last > 0 {
+			b.WriteString(line[last:])
+			lines[i] = b.String()
+		}
+	}
+	return strings.Join(lines, ""), isCalled
+}
+
+func isFileNameByte(c byte) bool {
+	return c == '_' || c == '-' || c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
 // updateRefsToRemoved runs updateReplacedRefs for every removed workflow and prints what it did.
 // names maps a removed path to the display name it had.
-func (a *App) updateRefsToRemoved(ctx context.Context, dir string, removed []string, names map[string]string, dryRun bool) (replacedRefs, error) {
+func (a *App) updateRefsToRemoved(ctx context.Context, dir, repo string, removed []string, names map[string]string, dryRun bool) (replacedRefs, error) {
 	var all replacedRefs
 	if len(removed) == 0 {
 		return all, nil
@@ -96,7 +147,7 @@ func (a *App) updateRefsToRemoved(ctx context.Context, dir string, removed []str
 	st := term.ForWriter(a.Out)
 	seen := map[string]bool{}
 	for _, oldRel := range removed {
-		refs, err := a.updateReplacedRefs(ctx, dir, oldRel, names[oldRel], newRel, dryRun)
+		refs, err := a.updateReplacedRefs(ctx, dir, repo, oldRel, names[oldRel], newRel, dryRun)
 		if err != nil {
 			return all, err
 		}

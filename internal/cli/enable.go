@@ -231,7 +231,7 @@ func (a *App) enableViaPR(ctx context.Context, client gh.Client, repoRoot, repo 
 			fmt.Fprintf(a.Out, "  %s %s\n", st.Yellow("remove"), rel)
 		}
 	}
-	refs, err := a.updateRefsToRemoved(ctx, tmpWT, removed, removedNames, false)
+	refs, err := a.updateRefsToRemoved(ctx, tmpWT, repo, removed, removedNames, false)
 	if err != nil {
 		return err
 	}
@@ -518,7 +518,8 @@ func (a *App) Enable(opts EnableOptions) error {
 			fmt.Fprintf(a.Out, "%s %s\n", st.Yellow("remove"), rel)
 		}
 	}
-	_, err = a.updateRefsToRemoved(context.Background(), opts.Dir, removed, removedNames, opts.DryRun)
+	repo, _ := gh.Client{Exec: a.Exec}.DetectRepoFromGit(context.Background(), opts.Dir)
+	_, err = a.updateRefsToRemoved(context.Background(), opts.Dir, repo, removed, removedNames, opts.DryRun)
 	return err
 }
 
