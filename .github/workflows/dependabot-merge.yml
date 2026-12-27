@@ -73,7 +73,7 @@ jobs:
       - name: Resolve merge token
         id: merge_token
         if: ${{ !inputs.dry_run }}
-        uses: meseer/gaffer/actions/github-token@v0
+        uses: meseer/gaffer/actions/github-token@v0.6.1
         with:
           app_id: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.DEPENDABOT_APP_ID || '' }}
           private_key: ${{ secrets.DEPENDABOT_MERGE_TOKEN == '' && secrets.DEPENDABOT_APP_PRIVATE_KEY || '' }}
@@ -83,7 +83,7 @@ jobs:
           permission_workflows: write
 
       - name: Merge ready Dependabot PRs
-        uses: meseer/gaffer/actions/dependabot-merge@v0
+        uses: meseer/gaffer/actions/dependabot-merge@v0.6.1
         env:
           MERGE_TOKEN: ${{ steps.merge_token.outputs.token }}
         with:
