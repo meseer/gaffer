@@ -144,7 +144,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_caller_templates_do_not_use_secrets_inherit(self):
         """S3: Callers should pass CLAUDE_CODE_OAUTH_TOKEN explicitly, never secrets: inherit."""
-        for rel in (".github/workflows/self-review.yml", "README.md", "docs/adopting.md"):
+        for rel in (".github/workflows/self-review.yml", "README.md", "docs/onboarding.md"):
             text = read(rel)
             self.assertNotRegex(text, r"(?m)^\s*secrets:\s*inherit\b", rel)
             self.assertIn("CLAUDE_CODE_OAUTH_TOKEN:", text, rel)
@@ -187,7 +187,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_runner_docs_use_runsvc_and_launchdaemon_env(self):
         """F3: Headless macOS runner docs must use runsvc.sh, copy .path after config.sh, and set HOME/ACTIONS_RUNNER_SVC."""
-        text = read("docs/adopting.md")
+        text = read("docs/onboarding.md")
         self.assertIn("runsvc.sh", text)
         self.assertIn("<key>HOME</key><string>/Users/ci</string>", text)
         self.assertIn("<key>ACTIONS_RUNNER_SVC</key><string>1</string>", text)
@@ -333,6 +333,27 @@ class WorkflowContracts(unittest.TestCase):
         doctor_go = read("internal/cli/doctor.go")
         for slug in expected_valid:
             self.assertIn(f'"{slug}": true', doctor_go)
+
+    def test_agents_md_and_adr_documentation_contracts(self):
+        """Every CLAUDE.md points to @AGENTS.md, every AGENTS.md fits under Antigravity's 24 KB limit, and all ADRs are indexed."""
+        for rel in ("AGENTS.md", "internal/AGENTS.md", "modules/AGENTS.md"):
+            full = os.path.join(ROOT, rel)
+            self.assertTrue(os.path.isfile(full), f"missing {rel}")
+            self.assertLess(os.path.getsize(full), 24000, f"{rel} exceeds 24,000-byte Antigravity limit")
+            claude_rel = os.path.join(os.path.dirname(rel), "CLAUDE.md") if os.path.dirname(rel) else "CLAUDE.md"
+            self.assertEqual(read(claude_rel).strip(), "@AGENTS.md", f"{claude_rel} must hold only @AGENTS.md")
+
+        adr_dir = os.path.join(ROOT, "docs", "adr")
+        adr_index = read("docs/adr/README.md")
+        adr_files = sorted(
+            name for name in os.listdir(adr_dir)
+            if re.match(r"^\d{4}-.*\.md$", name)
+        )
+        self.assertGreaterEqual(len(adr_files), 7)
+        for name in adr_files:
+            self.assertIn(name, adr_index, f"{name} missing from docs/adr/README.md")
+
+        self.assertIn("docs/adr/*.md", read(".github/workflows/self-review.yml"))
 
 
 if __name__ == "__main__":
