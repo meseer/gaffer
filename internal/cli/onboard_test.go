@@ -94,6 +94,17 @@ func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t 
 		t.Fatalf("guided onboard failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
 	}
 
+	commands := strings.Join(fx.runs, "\n")
+	for _, name := range []string{"REVIEW_RETRY_RUNNER", "STEWARD_RUNNER", "DEPENDABOT_MERGE_RUNNER"} {
+		want := "gh variable set " + name + ` --repo meseer/fistful-web --body ["self-hosted","fistful-web-ci"]`
+		if !strings.Contains(commands, want) {
+			t.Errorf("missing runner setting %s", name)
+		}
+	}
+	if strings.Contains(commands, "gh variable set REVIEW_RUNNER ") {
+		t.Error("overwrote existing review runner")
+	}
+
 	// All 3 modules scaffolded together.
 	for _, rel := range []string{
 		".github/workflows/review.yml",

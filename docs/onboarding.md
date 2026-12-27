@@ -85,7 +85,7 @@ PR so the onboarding PR's very first review run already has everything ready:
    - **Headless Mac LaunchDaemon runner (private repos):** Skipped automatically if a
      matching runner is already online; otherwise confirms before running `sudo` to
      register `<repo>-ci` under `ci`, install `/Library/LaunchDaemons/gaffer.runner.<repo>.plist`,
-     set `REVIEW_RUNNER`, and schedule daily 04:30 disk pruning (`gaffer.prune`).
+     set missing runner variables for the enabled workflows, and schedule daily 04:30 disk pruning (`gaffer.prune`).
    - **Per-repo Dependabot merge App:** Launches the 1-click browser flow (`Contents: write`,
      `Pull requests: write`, `Workflows: write`), pre-selecting only this single repository.
    - **Reviewer logins:** Verifies per-Mac logins (`agy`, `claude`) on private repos, or
@@ -277,3 +277,14 @@ start headlessly or survive reboots):
    sudo launchctl bootstrap system /Library/LaunchDaemons/gaffer.runner.<repo>.plist
    gh variable set REVIEW_RUNNER --body '["self-hosted","macOS","ARM64","<repo>-ci"]' --repo <owner>/<repo>
    ```
+
+
+### Workflow runner settings
+
+On private repositories, onboarding configures each enabled workflow when it finds
+or registers a self-hosted runner. Review uses `REVIEW_RUNNER`, retry uses
+`REVIEW_RETRY_RUNNER`, Steward uses `STEWARD_RUNNER`, and Gaffer auto-merge uses
+`DEPENDABOT_MERGE_RUNNER`. Existing overrides take priority. To fill missing
+settings on an existing repository, run `gaffer onboard --skip-workflows` from
+its checkout with the appropriate `--modules` selection. Use `--skip-runner` to
+skip runner configuration entirely.

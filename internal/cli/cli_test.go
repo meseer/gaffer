@@ -201,6 +201,8 @@ func TestOnboardDryRunMakesNoFileChanges(t *testing.T) {
 				`{"name":"actions-runner-osx-arm64-2.323.0.tar.gz","browser_download_url":"https://example.test/r-arm64.tar.gz","digest":"sha256:` + strings.Repeat("b", 64) + `"},` +
 				`{"name":"actions-runner-osx-x64-2.323.0.tar.gz","browser_download_url":"https://example.test/r-x64.tar.gz","digest":"sha256:` + strings.Repeat("c", 64) + `"}` +
 				`]}`,
+			"gh api repos/meseer/fistful-api/actions/runners": `{"runners":[]}`,
+		"gh variable list --repo meseer/fistful-api --json name,value": `[]`,
 			"gh secret list --repo meseer/fistful-api --json name": `[]`,
 		},
 	}
