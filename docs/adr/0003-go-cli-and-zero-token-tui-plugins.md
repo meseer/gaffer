@@ -31,8 +31,11 @@ We evaluated Python, Node/TypeScript, Rust, and Go for the CLI:
   cache so multiple open agent terminals never duplicate GitHub API calls:
   - **Claude Code:** `AbovePrompt` status band polling `gaffer runner status --json`
     (zero model tokens).
-  - **Antigravity:** `SessionStart` + debounced `PreInvocation` hook emitting
-    `metadata.user_markdown` with `systemMessage: ""` (zero model tokens).
+  - **Antigravity:** CLI `statusLine` script (`plugins/agy-runner/scripts/statusline.py`,
+    enabled with `stack_with_default: true` in `~/.gemini/antigravity-cli/settings.json`
+    since `agy` CLI TUI does not render `metadata.user_markdown`) plus `SessionStart` +
+    debounced `PreInvocation` hooks emitting `metadata.user_markdown` with
+    `systemMessage: ""` for the desktop App (zero model tokens).
   - **Codex / universal:** `tmux` / SwiftBar / `--watch` using `--short`.
 - Keep forge (`internal/gh`, `modules/steward/sources/`) and tracker
   (`modules/steward/trackers/`) behind clean package boundaries so non-GitHub forges

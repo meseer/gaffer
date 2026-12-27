@@ -167,10 +167,10 @@ orchestration principles.
 - **MOD-2 macOS + Linux shell portability.** Shell scripts pass `bash -n` and avoid
   GNU-only flags (`base64 -w0`, `sed -i ''`).
 - **MOD-3 Zero-token ambient plugins.** TUI status plugins (`plugins/claude-runner/`,
-  `plugins/agy-runner/`) must never consume LLM tokens (use `metadata.user_markdown` with
-  `systemMessage: ""` on Antigravity; `AbovePrompt` band on Claude Code) and must share
-  `gaffer runner status --json`'s 25s cache so multiple open terminals never spam GitHub.
-  *Seen here:* #3, #11.
+  `plugins/agy-runner/`) must never consume LLM tokens (use `statusLine` +
+  `metadata.user_markdown` with `systemMessage: ""` on Antigravity; `AbovePrompt` band on
+  Claude Code) and must share `gaffer runner status`'s 25s cache so multiple open terminals
+  never spam GitHub. *Seen here:* #3, #11.
 - **MOD-4 Safe YAML generation & scanning.** Generated `.github/dependabot.yml` excludes
   `0.x` npm dependencies from minor/patch auto-merge groups, scopes `groups.actions` to
   `[minor, patch]`, skips non-PR workflows (`workflow_dispatch`-only, `schedule`-only),

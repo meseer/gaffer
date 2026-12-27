@@ -1,10 +1,9 @@
 # Antigravity runner status plugin (`gaffer-runner`)
 
-Zero-token CI runner status plugin for Antigravity (`agy`).
+Zero-token CI runner status plugin for Antigravity (`agy` CLI and desktop App).
 
-- **`SessionStart`**: displays a compact one-line runner & disk status summary inline.
-- **`PreInvocation` (`invocationNum == 0`)**: completely silent when healthy; shows a debounced warning banner inline only if any runner goes offline or free disk drops below 5 GB.
-- **0 model tokens**: emits `metadata.user_markdown` with `systemMessage: ""`, so Antigravity renders the banner to you while sending nothing to the model.
+- **Antigravity CLI (`agy`) `statusLine`:** `gaffer plugins install --agy` configures and enables `statusLine` (`stack_with_default: true`) in `~/.gemini/antigravity-cli/settings.json` running `scripts/statusline.py`, giving an always-visible live runner & disk status bar at 0 model tokens (existing custom `statusLine` commands are preserved untouched).
+- **Desktop App hooks (`SessionStart` / `PreInvocation`):** emits `metadata.user_markdown` with `systemMessage: ""` for an inline session banner and debounced offline/low-disk alerts at 0 model tokens.
 
 ## Install
 
@@ -15,6 +14,8 @@ brew install meseer/tap/gaffer
 gaffer plugins install --agy   # or `gaffer plugins install` (also run automatically by `gaffer onboard` / `gaffer runner add`)
 ```
 
+Restart interactive `agy` sessions to see the live status bar.
+
 ### Manual (from a local clone)
 
 1. Install `gaffer` on `PATH` (`brew install meseer/tap/gaffer`, or `go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer`).
@@ -23,4 +24,14 @@ gaffer plugins install --agy   # or `gaffer plugins install` (also run automatic
    ```bash
    mkdir -p ~/.gemini/config/plugins
    ln -s /Users/<you>/projects/gaffer/plugins/agy-runner ~/.gemini/config/plugins/gaffer-runner
+   ```
+3. Enable `statusLine` in `~/.gemini/antigravity-cli/settings.json`:
+
+   ```json
+   "statusLine": {
+     "type": "command",
+     "command": "/Users/<you>/projects/gaffer/plugins/agy-runner/scripts/statusline.py",
+     "enabled": true,
+     "stack_with_default": true
+   }
    ```

@@ -30,9 +30,17 @@ func TestOnboardGuidedFullStackSkipsAlreadyInstalledAndMirrorsAppToDependabot(t 
 	if err := store.Save(context.Background(), "meseer", savedApp); err != nil {
 		t.Fatal(err)
 	}
-	// Mark Antigravity plugin as already installed (and no Claude dir) so step 3 skips prompting.
+	// Mark Antigravity plugin + enabled CLI statusLine as already installed (and no Claude dir) so step 3 skips prompting.
 	agyLink := filepath.Join(home, ".gemini", "config", "plugins", "gaffer-runner")
 	if err := os.MkdirAll(agyLink, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyCLIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agyCLIDir, "settings.json"),
+		[]byte(`{"statusLine":{"type":"command","command":"gaffer runner status --short","enabled":true,"stack_with_default":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -356,5 +364,62 @@ func TestClaudeCredentialFollowsWhereClaudeRuns(t *testing.T) {
 		if got := claudeRunsSelfHosted(map[string]string{"REVIEW_RUNNER": raw}); got != want {
 			t.Errorf("claudeRunsSelfHosted(%s) = %v, want %v", raw, got, want)
 		}
+	}
+}
+
+func TestOnboardInstallsAgyHooksWhenOnlyCustomStatusLineExists(t *testing.T) {
+	dir := t.TempDir()
+	home := t.TempDir()
+
+	// Seed Antigravity CLI with a custom statusLine and NO gaffer-runner plugin symlink.
+	agyCLIDir := filepath.Join(home, ".gemini", "antigravity-cli")
+	if err := os.MkdirAll(agyCLIDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	agySettings := filepath.Join(agyCLIDir, "settings.json")
+	if err := os.WriteFile(agySettings,
+		[]byte(`{"statusLine":{"type":"command","command":"~/my-status.sh","enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fx := &authStubExec{
+		lookups: map[string]error{"claude": os.ErrNotExist},
+		outputs: map[string]string{
+			"git -C " + dir + " remote get-url origin":                         "https://github.com/meseer/demo.git\n",
+			"gh auth status":                                                   "Logged in\n",
+			"gh api repos/meseer/demo":                                         `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+			"gh secret list --repo meseer/demo --json name":                    `[{"name":"GAFFER_APP_ID"},{"name":"GAFFER_APP_PRIVATE_KEY"},{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+			"gh variable list --repo meseer/demo --json name,value":            `[]`,
+			"gh api repos/meseer/demo/actions/runners":                         `{"runners":[]}`,
+			"gh api repos/meseer/demo/labels --paginate --jq .[].name":         "",
+		},
+	}
+
+	var out, errBuf bytes.Buffer
+	app := &App{
+		Version:          "test",
+		HomeDir:          home,
+		LaunchDaemonsDir: t.TempDir(),
+		Exec:             fx,
+		Out:              &out,
+		Err:              &errBuf,
+	}
+	if err := app.Run(context.Background(), []string{"onboard", "--dir", dir, "--modules", "review", "--yes"}); err != nil {
+		t.Fatalf("onboard failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
+	}
+
+	agyLink := filepath.Join(home, ".gemini", "config", "plugins", "gaffer-runner")
+	if _, err := os.Lstat(agyLink); err != nil {
+		t.Fatalf("F5: expected onboard to install gaffer-runner symlink when only custom statusLine existed: %v\nOut:\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "TUI runner status plugins already installed") {
+		t.Errorf("F5: onboard falsely reported plugins already installed:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "Kept existing custom statusLine") {
+		t.Errorf("F5: expected custom statusLine tip during onboard:\n%s", out.String())
+	}
+	raw, _ := os.ReadFile(agySettings)
+	if !strings.Contains(string(raw), "~/my-status.sh") {
+		t.Fatalf("F5: onboard overwrote custom statusLine:\n%s", string(raw))
 	}
 }
