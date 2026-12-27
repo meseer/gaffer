@@ -102,8 +102,9 @@ For public repositories, `gaffer` runs Claude reviews on GitHub-hosted `ubuntu-l
 
 ```bash
 # Guided onboarding auto-detects public repos, skips the self-hosted runner,
-# sets REVIEW_BACKEND=claude and REVIEW_RETRY_RUNNER="ubuntu-latest", offers to
-# store CLAUDE_CODE_OAUTH_TOKEN, and then opens the onboarding PR:
+# sets REVIEW_BACKEND=claude (plus REVIEW_RETRY_RUNNER="ubuntu-latest" for review
+# and STEWARD_BACKEND=claude for steward), offers to store CLAUDE_CODE_OAUTH_TOKEN,
+# and then opens the onboarding PR:
 cd /path/to/public-repo
 gaffer onboard
 ```

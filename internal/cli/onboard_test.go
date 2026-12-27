@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/meseer/gaffer/internal/executil"
 	"github.com/meseer/gaffer/internal/ghapp"
 
 	"github.com/meseer/gaffer/internal/macos"
@@ -425,6 +426,63 @@ func TestOnboardInstallsAgyHooksWhenOnlyCustomStatusLineExists(t *testing.T) {
 	}
 }
 
+// onboardHybridExec wraps hybridGitExec with OS-independent stubs for runner user checks
+// and optional gh command errors so onboard PR-order tests pass on Linux CI and macOS alike.
+type onboardHybridExec struct {
+	hybridGitExec
+	ghErr map[string]error
+}
+
+func (o *onboardHybridExec) Output(ctx context.Context, name string, args ...string) (string, error) {
+	if name == "id" {
+		return "uid=502(ci)\n", nil
+	}
+	if name == "gh" {
+		key := strings.Join(args, " ")
+		o.ghCalls = append(o.ghCalls, key)
+		bestErrLen := -1
+		var bestErr error
+		for prefix, err := range o.ghErr {
+			if strings.HasPrefix(key, prefix) && len(prefix) > bestErrLen {
+				bestErrLen = len(prefix)
+				bestErr = err
+			}
+		}
+		bestOutLen := -1
+		var bestOut string
+		for prefix, val := range o.ghOut {
+			if strings.HasPrefix(key, prefix) && len(prefix) > bestOutLen {
+				bestOutLen = len(prefix)
+				bestOut = val
+			}
+		}
+		if bestErrLen >= 0 && bestErrLen >= bestOutLen {
+			return "", bestErr
+		}
+		if bestOutLen >= 0 {
+			return bestOut, nil
+		}
+		return "", nil
+	}
+	return o.hybridGitExec.Output(ctx, name, args...)
+}
+
+func (o *onboardHybridExec) Run(ctx context.Context, opts executil.RunOptions, name string, args ...string) error {
+	if name == "test" {
+		return nil
+	}
+	if name == "gh" {
+		key := strings.Join(args, " ")
+		for prefix, err := range o.ghErr {
+			if strings.HasPrefix(key, prefix) {
+				o.ghCalls = append(o.ghCalls, key)
+				return err
+			}
+		}
+	}
+	return o.hybridGitExec.Run(ctx, opts, name, args...)
+}
+
 func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) {
 	makeRepo := func(t *testing.T) string {
 		t.Helper()
@@ -471,15 +529,20 @@ func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) 
 		}); err != nil {
 			t.Fatal(err)
 		}
-		hx := &hybridGitExec{
-			ghOut: map[string]string{
-				"auth status":                  "Logged in",
-				"api repos/meseer/demo/labels": "dependencies\n",
-				"api repos/meseer/demo/actions/runners": `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
-				"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
-				"variable list":                `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\"]"}]`,
-				"secret list":                  `[]`,
-				"pr create":                    "https://github.com/meseer/demo/pull/1\n",
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                           "Logged in",
+					"api repos/meseer/demo/labels":          "dependencies\n",
+					"api repos/meseer/demo/actions/runners": `{"runners":[{"id":1,"name":"demo-ci","status":"online","labels":[{"name":"self-hosted"},{"name":"macOS"},{"name":"ARM64"}]}]}`,
+					"api repos/meseer/demo":                 `{"id":1,"full_name":"meseer/demo","private":true,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"variable list":                         `[{"name":"REVIEW_RUNNER","value":"[\"self-hosted\",\"macOS\",\"ARM64\"]"}]`,
+					"secret list":                           `[]`,
+					"pr create":                             "https://github.com/meseer/demo/pull/1\n",
+				},
+			},
+			ghErr: map[string]error{
+				"api repos/meseer/demo/contents/.github/dependabot": errors.New("HTTP 404"),
 			},
 		}
 		var out, errBuf bytes.Buffer
@@ -508,18 +571,23 @@ func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) 
 		}
 	})
 
-	// 2. Public repo: REVIEW_BACKEND and REVIEW_RETRY_RUNNER must be set BEFORE `gh pr create`
-	// and never mutated under --dry-run or overwritten when already set.
+	// 2. Public repo: REVIEW_BACKEND, REVIEW_RETRY_RUNNER, and STEWARD_BACKEND must be set
+	// BEFORE `gh pr create`, never mutated under --dry-run, and never overwritten when set.
 	t.Run("public_repo_sets_vars_before_pr", func(t *testing.T) {
 		work := makeRepo(t)
-		hx := &hybridGitExec{
-			ghOut: map[string]string{
-				"auth status":                  "Logged in",
-				"api repos/meseer/demo/labels": "",
-				"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
-				"variable list":                `[]`,
-				"secret list":                  `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
-				"pr create":                    "https://github.com/meseer/demo/pull/2\n",
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                  "Logged in",
+					"api repos/meseer/demo/labels": "",
+					"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"variable list":                `[]`,
+					"secret list":                  `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+					"pr create":                    "https://github.com/meseer/demo/pull/2\n",
+				},
+			},
+			ghErr: map[string]error{
+				"api repos/meseer/demo/contents/.github/dependabot": errors.New("HTTP 404"),
 			},
 		}
 		var out, errBuf bytes.Buffer
@@ -532,7 +600,7 @@ func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) 
 			Err:              &errBuf,
 		}
 		// Dry-run must preview without calling gh variable set or gh pr create.
-		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes", "--dry-run"}); err != nil {
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review,steward", "--no-plugins", "--yes", "--dry-run"}); err != nil {
 			t.Fatalf("public dry-run onboard failed: %v\nOut:\n%s", err, out.String())
 		}
 		for _, call := range hx.ghCalls {
@@ -541,17 +609,18 @@ func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) 
 			}
 		}
 		if !strings.Contains(out.String(), "Would set REVIEW_BACKEND=claude") ||
-			!strings.Contains(out.String(), `Would set REVIEW_RETRY_RUNNER="ubuntu-latest"`) {
+			!strings.Contains(out.String(), `Would set REVIEW_RETRY_RUNNER="ubuntu-latest"`) ||
+			!strings.Contains(out.String(), "Would set STEWARD_BACKEND=claude") {
 			t.Errorf("expected public repo variable dry-run preview:\n%s", out.String())
 		}
 
-		// Real run sets both variables strictly before gh pr create.
+		// Real run sets all three variables strictly before gh pr create.
 		out.Reset()
 		hx.ghCalls = nil
-		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes"}); err != nil {
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review,steward", "--no-plugins", "--yes"}); err != nil {
 			t.Fatalf("public onboard failed: %v\nOut:\n%s\nErr:\n%s", err, out.String(), errBuf.String())
 		}
-		backendIdx, retryIdx, prIdx := -1, -1, -1
+		backendIdx, retryIdx, stewardIdx, prIdx := -1, -1, -1, -1
 		for i, call := range hx.ghCalls {
 			if strings.HasPrefix(call, "variable set REVIEW_BACKEND") && backendIdx < 0 {
 				backendIdx = i
@@ -559,26 +628,94 @@ func TestOnboardConfiguresCredentialsAndPublicVarsBeforeOpeningPR(t *testing.T) 
 			if strings.HasPrefix(call, "variable set REVIEW_RETRY_RUNNER") && retryIdx < 0 {
 				retryIdx = i
 			}
+			if strings.HasPrefix(call, "variable set STEWARD_BACKEND") && stewardIdx < 0 {
+				stewardIdx = i
+			}
 			if strings.HasPrefix(call, "pr create") && prIdx < 0 {
 				prIdx = i
 			}
 		}
-		if backendIdx < 0 || retryIdx < 0 || prIdx < 0 || backendIdx > prIdx || retryIdx > prIdx {
-			t.Fatalf("expected REVIEW_BACKEND & REVIEW_RETRY_RUNNER set before pr create (backend=%d, retry=%d, pr=%d); calls=%v",
-				backendIdx, retryIdx, prIdx, hx.ghCalls)
+		if backendIdx < 0 || retryIdx < 0 || stewardIdx < 0 || prIdx < 0 ||
+			backendIdx > prIdx || retryIdx > prIdx || stewardIdx > prIdx {
+			t.Fatalf("expected REVIEW_BACKEND, REVIEW_RETRY_RUNNER & STEWARD_BACKEND set before pr create (backend=%d, retry=%d, steward=%d, pr=%d); calls=%v",
+				backendIdx, retryIdx, stewardIdx, prIdx, hx.ghCalls)
 		}
 
 		// Existing values must not be overwritten.
 		out.Reset()
 		hx.ghCalls = nil
-		hx.ghOut["variable list"] = `[{"name":"REVIEW_BACKEND","value":"claude"},{"name":"REVIEW_RETRY_RUNNER","value":"\"ubuntu-latest\""}]`
+		hx.ghOut["variable list"] = `[{"name":"REVIEW_BACKEND","value":"claude"},{"name":"REVIEW_RETRY_RUNNER","value":"\"ubuntu-latest\""},{"name":"STEWARD_BACKEND","value":"claude"}]`
 		hx.ghOut["pr list"] = "https://github.com/meseer/demo/pull/2\n"
-		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review", "--no-plugins", "--yes"}); err != nil {
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review,steward", "--no-plugins", "--yes"}); err != nil {
 			t.Fatalf("second public onboard failed: %v\nOut:\n%s", err, out.String())
 		}
 		for _, call := range hx.ghCalls {
 			if strings.HasPrefix(call, "variable set ") {
 				t.Fatalf("must not overwrite already-set variables; call=%q", call)
+			}
+		}
+	})
+
+	// 3. F1: Public repo variable list/set failures must warn visibly with exact next commands.
+	t.Run("public_repo_var_errors_warn_with_commands", func(t *testing.T) {
+		work := makeRepo(t)
+		hx := &onboardHybridExec{
+			hybridGitExec: hybridGitExec{
+				ghOut: map[string]string{
+					"auth status":                  "Logged in",
+					"api repos/meseer/demo/labels": "",
+					"api repos/meseer/demo":        `{"id":1,"full_name":"meseer/demo","private":false,"default_branch":"main","owner":{"id":2,"type":"User"}}`,
+					"secret list":                  `[{"name":"CLAUDE_CODE_OAUTH_TOKEN"}]`,
+					"pr create":                    "https://github.com/meseer/demo/pull/3\n",
+				},
+			},
+			ghErr: map[string]error{
+				"api repos/meseer/demo/contents/.github/dependabot": errors.New("HTTP 404"),
+				"variable list": errors.New("HTTP 403 forbidden"),
+			},
+		}
+		var out, errBuf bytes.Buffer
+		app := &App{
+			Version:          "test",
+			HomeDir:          t.TempDir(),
+			LaunchDaemonsDir: t.TempDir(),
+			Exec:             hx,
+			Out:              &out,
+			Err:              &errBuf,
+		}
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review,steward", "--no-plugins", "--yes", "--dry-run"}); err != nil {
+			t.Fatalf("public onboard with variable list error failed: %v\nOut:\n%s", err, out.String())
+		}
+		got := out.String()
+		for _, want := range []string{
+			"HTTP 403 forbidden",
+			"gh variable set REVIEW_BACKEND --body 'claude' --repo meseer/demo",
+			`gh variable set REVIEW_RETRY_RUNNER --body '"ubuntu-latest"' --repo meseer/demo`,
+			"gh variable set STEWARD_BACKEND --body 'claude' --repo meseer/demo",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("F1: expected warning with %q on variable list failure:\n%s", want, got)
+			}
+		}
+
+		// Also verify SetVariable failure includes the exact next command.
+		out.Reset()
+		delete(hx.ghErr, "variable list")
+		hx.ghOut["variable list"] = `[]`
+		hx.ghErr["variable set"] = errors.New("HTTP 403 write denied")
+		hx.ghOut["pr list"] = "https://github.com/meseer/demo/pull/3\n"
+		if err := app.Run(context.Background(), []string{"onboard", "--dir", work, "--modules", "review,steward", "--no-plugins", "--yes"}); err != nil {
+			t.Fatalf("public onboard with variable set error failed: %v\nOut:\n%s", err, out.String())
+		}
+		got = out.String()
+		for _, want := range []string{
+			"HTTP 403 write denied",
+			"gh variable set REVIEW_BACKEND --body 'claude' --repo meseer/demo",
+			`gh variable set REVIEW_RETRY_RUNNER --body '"ubuntu-latest"' --repo meseer/demo`,
+			"gh variable set STEWARD_BACKEND --body 'claude' --repo meseer/demo",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("F1: expected warning with %q on variable set failure:\n%s", want, got)
 			}
 		}
 	})

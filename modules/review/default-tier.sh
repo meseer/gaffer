@@ -38,8 +38,9 @@ ISOLATION_RE='(^|[/._-])isolation([/._-]|$)'
 
 while IFS= read -r path; do
   [[ -z "$path" ]] && continue
-  # Split camelCase (e.g. keyStore -> key_Store) then lowercase for word-boundary checks.
-  norm=$(printf '%s' "$path" | sed -E 's/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]')
+  # Split camelCase and leading acronyms (e.g. keyStore -> key_Store, JWTVerifier -> JWT_Verifier)
+  # then lowercase for word-boundary checks.
+  norm=$(printf '%s' "$path" | sed -E 's/([A-Z]+)([A-Z][a-z])/\1_\2/g; s/([a-z0-9])([A-Z])/\1_\2/g' | tr '[:upper:]' '[:lower:]')
 
   if matches_extra "$path" "${HIGH_RISK_GLOBS:-}"; then
     echo high

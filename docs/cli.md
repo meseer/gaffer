@@ -28,11 +28,12 @@ go build -o /opt/homebrew/bin/gaffer ./cmd/gaffer
 
 ### `gaffer onboard [owner/repo]`
 
-Guided single-command interactive onboarding with sensible defaults and zero duplicate prompts:
-1. Lets you choose modules (`review`, `steward`, `dependabot` — all default Yes) and opens **one single PR** from a clean temporary worktree (leaving your checkout untouched), creating any missing GitHub labels (`dependencies`).
-2. Registers a headless macOS LaunchDaemon runner under `ci` (automatically skipped on public repos or if an online runner already exists).
+Guided single-command interactive onboarding with sensible defaults and zero duplicate prompts (configuring the runner, variables, credentials, and logins **before** opening the PR so the first review run succeeds immediately):
+1. Lets you choose modules (`review`, `steward`, `dependabot` — all default Yes).
+2. Registers a headless macOS LaunchDaemon runner under `ci` on private repos (automatically skipped if an online review runner already exists). On public repos, skips the self-hosted runner and sets `REVIEW_BACKEND=claude` (plus `REVIEW_RETRY_RUNNER="ubuntu-latest"` when `review` is enabled and `STEWARD_BACKEND=claude` when `steward` is enabled) if unset.
 3. Installs zero-token Claude Code / Antigravity status plugins if not already installed.
-4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, checks the reviewer logins on this Mac and offers to set up missing ones (or stores `CLAUDE_CODE_OAUTH_TOKEN` for repos on GitHub-hosted runners), and runs `gaffer doctor`.
+4. Wires repository credentials inline: applies your saved `gaffer[bot]` App (auto-mirroring to Dependabot secrets when Dependabot is selected), launches the 1-click per-repo Dependabot merge App if needed, and checks the reviewer logins on this Mac (or stores `CLAUDE_CODE_OAUTH_TOKEN` for repos on GitHub-hosted runners).
+5. Scaffolds the selected modules into a clean temporary worktree off `origin/<default-branch>`, creates any missing GitHub labels (`dependencies`), opens **one single PR** (leaving your checkout untouched), and runs `gaffer doctor`.
 
 Flags: `--dir`, `--ref v0`, `--modules review,steward,dependabot`, `--no-steward`, `--no-dependabot`, `--local`, `--with-config`, `--skip-runner`, `--skip-workflows`, `--no-prune-schedule`, `--no-plugins`, `--yes`, `--dry-run`.
 

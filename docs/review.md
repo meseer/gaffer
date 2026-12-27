@@ -37,7 +37,7 @@ When a caller repo has no `.github/review/tier.sh`, `modules/review/default-tier
 
 | Tier | Default paths | Antigravity | Claude | Codex (opt-in) |
 |---|---|---|---|---|
-| `high` | Caller `high_risk_globs`, `.github/*`, `actions/*`, migrations/`*.sql`, OpenAPI/TypeSpec/`contract/*`, `wrangler*`, Docker/Terraform, `*auth*`/`*crypto*`/`*token*`/`*session*`, deploy/admin/release scripts, app manifests | `gemini-4-neon-high` | `opus` (high, 80 turns) | `gpt-6.3-astra` (medium) |
+| `high` | Caller `high_risk_globs`, `.github/*`, `actions/*`, migrations/`*.sql`, OpenAPI/TypeSpec/`contract/*`, `wrangler*`, `_headers`, Docker/Terraform, `*auth*`/`*crypto*`/`*token*`/`*session*`/`*passkey*`/`*credential*`, `key`/`lock`/`rls`/`sign-in`/`log-in`/`jwt`/`csrf`/`cors`/`csp`/`sso`, deploy/admin/release scripts, app manifests | `gemini-4-neon-high` | `opus` (high, 80 turns) | `gpt-6.3-astra` (medium) |
 | `normal` | Everything else | `gemini-4-neon-medium` | `opus` (medium, 50 turns) | `gpt-6.2-sol` (high) |
 | `light` | `*.md`, `docs/*`, tests (`test/*`, `*.test.*`, `*.spec.*`), `measure/*` | `gemini-helium-high` | `opus` (medium, 25 turns) | `gpt-6.2-sol` (medium) |
 

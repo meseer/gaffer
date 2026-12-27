@@ -103,6 +103,7 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 	// so the onboarding PR's very first Review run has the runner, App identity, and logins).
 	var modules []string
 	hasReview := false
+	hasSteward := false
 	hasDependabot := false
 	if !*skipWorkflows {
 		if explicitModules {
@@ -126,6 +127,8 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			switch m {
 			case "review":
 				hasReview = true
+			case "steward":
+				hasSteward = true
 			case "dependabot":
 				hasDependabot = true
 			}
@@ -140,25 +143,43 @@ func (a *App) runOnboard(ctx context.Context, args []string) error {
 			fmt.Fprintf(a.Out, "%s 2. Public repository: skipping self-hosted runner (use GitHub-hosted Claude Actions instead).\n", st.Yellow("!"))
 		}
 		// Ensure public repos default to Claude on GitHub-hosted runners before opening the onboarding PR,
-		// so Prepare does not queue Antigravity (or review-retry) on a nonexistent self-hosted Mac runner.
-		if vars, vErr := client.Variables(ctx, repo); vErr == nil {
-			setPublicVar := func(name, val string) {
-				if strings.TrimSpace(vars[name]) != "" {
-					return
+		// so Prepare, review-retry, and steward do not queue on a nonexistent self-hosted Mac runner.
+		type publicVar struct {
+			name string
+			val  string
+		}
+		wantVars := []publicVar{{name: "REVIEW_BACKEND", val: "claude"}}
+		if hasReview {
+			wantVars = append(wantVars, publicVar{name: "REVIEW_RETRY_RUNNER", val: `"ubuntu-latest"`})
+		}
+		if hasSteward {
+			wantVars = append(wantVars, publicVar{name: "STEWARD_BACKEND", val: "claude"})
+		}
+		varCmd := func(v publicVar) string {
+			return fmt.Sprintf("gh variable set %s --body '%s' --repo %s", v.name, v.val, repo)
+		}
+		vars, vErr := client.Variables(ctx, repo)
+		if vErr != nil {
+			fmt.Fprintf(a.Out, "%s Could not inspect repository variables on %s (%v); set public-repo defaults manually before merging:\n",
+				st.Yellow("!"), repo, vErr)
+			for _, v := range wantVars {
+				fmt.Fprintf(a.Out, "   %s\n", varCmd(v))
+			}
+		} else {
+			for _, v := range wantVars {
+				if strings.TrimSpace(vars[v.name]) != "" {
+					continue
 				}
 				if *dryRun {
-					fmt.Fprintf(a.Out, "%s Would set %s=%s on %s\n", st.Dim("[dry-run]"), name, val, repo)
-					return
+					fmt.Fprintf(a.Out, "%s Would set %s=%s on %s\n", st.Dim("[dry-run]"), v.name, v.val, repo)
+					continue
 				}
-				if err := client.SetVariable(ctx, repo, name, val); err != nil {
-					fmt.Fprintf(a.Out, "%s Could not set %s=%s on %s: %v\n", st.Yellow("!"), name, val, repo, err)
-					return
+				if err := client.SetVariable(ctx, repo, v.name, v.val); err != nil {
+					fmt.Fprintf(a.Out, "%s Could not set %s=%s on %s (%v); run: %s\n",
+						st.Yellow("!"), v.name, v.val, repo, err, varCmd(v))
+					continue
 				}
-				fmt.Fprintf(a.Out, "%s Set %s=%s on %s\n", st.Green("✓"), name, val, repo)
-			}
-			setPublicVar("REVIEW_BACKEND", "claude")
-			if hasReview {
-				setPublicVar("REVIEW_RETRY_RUNNER", `"ubuntu-latest"`)
+				fmt.Fprintf(a.Out, "%s Set %s=%s on %s\n", st.Green("✓"), v.name, v.val, repo)
 			}
 		}
 		fmt.Fprintln(a.Out)
