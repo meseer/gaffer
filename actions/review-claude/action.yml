@@ -101,7 +101,7 @@ runs:
       id: claude
       if: steps.mode.outputs.mode == 'action'
       continue-on-error: ${{ inputs.allow_fallback == 'true' }}
-      uses: anthropics/claude-code-action@92108e372b32161ccd627db3f850fe4b36e58a10 # main, 2026-12-21: Claude Code 2.1.354
+      uses: anthropics/claude-code-action@a1c1ca95b1c7d4bc259239f197fef687e3c00ebf # main, 2026-12-21: Claude Code 2.1.354
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
         github_token: ${{ inputs.github_token }}
